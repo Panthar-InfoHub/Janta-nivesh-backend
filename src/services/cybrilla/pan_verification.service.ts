@@ -145,4 +145,88 @@ class CybrillaPanVerificationServiceClass {
     }
 }
 
+export type PreVerificationOutcome =
+    | { outcome: "IN_PROGRESS" }
+    | { outcome: "PAN_FAILED"; code?: string; reason?: string }
+    | { outcome: "NAME_FAILED"; code?: string; reason?: string }
+    | { outcome: "DOB_FAILED"; code?: string; reason?: string }
+    | { outcome: "RATE_LIMIT_EXCEEDED" }
+    | { outcome: "READINESS_FAILED"; code?: string; reason?: string; requires_kyc_form: boolean }
+    | { outcome: "VERIFIED" };
+
+const KYC_FORM_REQUIRED_CODES = new Set([
+    "kyc_unavailable",
+    "kyc_rejected",
+    "kyc_incomplete",
+    "kyc_onhold",
+    "kyc_legacy",
+]);
+
+/**
+ * Evaluates a Cybrilla `GET /poa/pre_verifications/:id` response using a single
+ * canonical priority order across PAN readiness, post-KYC approval polling, and
+ * bank account verification:
+ *   1. `completed_at` missing -> IN_PROGRESS
+ *   2. `pan.status === "failed"` -> PAN_FAILED
+ *   3. `name.status === "failed"` -> NAME_FAILED
+ *   4. `date_of_birth.status === "failed"` -> DOB_FAILED
+ *   5. `readiness.code === "kyc_rate_limit_exceeded"` -> RATE_LIMIT_EXCEEDED (evaluated
+ *      before generic readiness failures so callers re-create the pre-verification request)
+ *   6. `readiness.status === "failed"` -> READINESS_FAILED
+ *   7. All four (`readiness`, `pan`, `name`, `date_of_birth`) === "verified" -> VERIFIED
+ */
+export function evaluate_pre_verification(pre_verification: any): PreVerificationOutcome {
+    if (!pre_verification?.completed_at) {
+        return { outcome: "IN_PROGRESS" };
+    }
+
+    const readiness = pre_verification?.readiness;
+    const pan_obj = pre_verification?.pan;
+    const name_obj = pre_verification?.name;
+    const dob_obj = pre_verification?.date_of_birth;
+
+    // 1. PAN hash check (highest priority - invalid PAN / Aadhaar unlinked)
+    if (pan_obj?.status === "failed") {
+        return { outcome: "PAN_FAILED", code: pan_obj?.code, reason: pan_obj?.reason };
+    }
+
+    // 2. Name hash check
+    if (name_obj?.status === "failed") {
+        return { outcome: "NAME_FAILED", code: name_obj?.code, reason: name_obj?.reason };
+    }
+
+    // 3. Date of birth hash check
+    if (dob_obj?.status === "failed") {
+        return { outcome: "DOB_FAILED", code: dob_obj?.code, reason: dob_obj?.reason };
+    }
+
+    // 4. Rate limit check (must run before generic readiness failure handling)
+    if (readiness?.code === "kyc_rate_limit_exceeded") {
+        return { outcome: "RATE_LIMIT_EXCEEDED" };
+    }
+
+    // 5. Remaining readiness failures (KRA status / upstream error)
+    if (readiness?.status === "failed") {
+        const code = readiness?.code;
+        return {
+            outcome: "READINESS_FAILED",
+            code,
+            reason: readiness?.reason,
+            requires_kyc_form: KYC_FORM_REQUIRED_CODES.has(code),
+        };
+    }
+
+    // 6. All four identity & KRA checks must pass
+    if (
+        readiness?.status === "verified" &&
+        pan_obj?.status === "verified" &&
+        name_obj?.status === "verified" &&
+        dob_obj?.status === "verified"
+    ) {
+        return { outcome: "VERIFIED" };
+    }
+
+    return { outcome: "IN_PROGRESS" };
+}
+
 export const cybrilla_pan_verification_service = new CybrillaPanVerificationServiceClass();

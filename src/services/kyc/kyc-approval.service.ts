@@ -3,7 +3,7 @@ import logger from "../../middleware/logger.js";
 import { user_service } from "../user.service.js";
 import { kyc_profile_service } from "./kyc-profile.service.js";
 import { user_onboarding_service } from "./user.onboarding.service.js";
-import { cybrilla_pan_verification_service } from "../cybrilla/pan_verification.service.js";
+import { cybrilla_pan_verification_service, evaluate_pre_verification } from "../cybrilla/pan_verification.service.js";
 import { fintech_primitive_investor_profile_service } from "../fintech-primitive/investor_profile.service.js";
 import { fintech_primitive_address_service } from "../fintech-primitive/address.service.js";
 import { fintech_primitive_phone_number_service } from "../fintech-primitive/phone_number.service.js";
@@ -147,8 +147,6 @@ class KycApprovalServiceClass {
                 return { status: "VERIFIED" };
             }
 
-            const now = Date.now();
-
             // Case A: No post-submission pre-verification has been created yet
             if (!kyc_profile.kyc_poll_pre_verification_id) {
                 logger.info("Submitting post-eSign pre-verification check to Cybrilla", { user_id });
@@ -176,12 +174,67 @@ class KycApprovalServiceClass {
                 kyc_profile.kyc_poll_pre_verification_id
             );
 
-            logger.info(`Pre verification poll : `, pre_verification)
-            const is_processing_complete = !!pre_verification?.completed_at;
-            const readiness = pre_verification?.readiness;
+            logger.info(`Pre verification poll : `, pre_verification);
+            const evaluation = evaluate_pre_verification(pre_verification);
 
-            if (is_processing_complete) {
-                if (readiness?.status === "verified") {
+            switch (evaluation.outcome) {
+                case "PAN_FAILED": {
+                    const { code, reason } = evaluation;
+                    logger.error("Post-submission PAN verification failed", { user_id, code, reason });
+                    await kyc_profile_service.upsert(user_id, {
+                        kyc_poll_status: "FAILED",
+                        kyc_poll_response: pre_verification,
+                    });
+                    await user_onboarding_service.update_stage(user_id, { kyc_status: "FAILED" });
+                    await user_onboarding_service.recompute_completion(user_id);
+                    return { status: "FAILED", code };
+                }
+
+                case "NAME_FAILED":
+                case "DOB_FAILED": {
+                    const { outcome, code, reason } = evaluation;
+                    logger.error(`Post-submission ${outcome === "NAME_FAILED" ? "Name" : "DOB"} verification failed`, { user_id, code, reason });
+                    await kyc_profile_service.upsert(user_id, {
+                        kyc_poll_status: "FAILED",
+                        kyc_poll_response: pre_verification,
+                    });
+                    await user_onboarding_service.update_stage(user_id, {
+                        kyc_status: "FAILED",
+                        ...(code === "mismatch"
+                            ? { basic_details_status: "PENDING", current_stage: "BASIC_DETAILS" }
+                            : {}),
+                    });
+                    await user_onboarding_service.recompute_completion(user_id);
+                    return { status: "FAILED", code };
+                }
+
+                // Rate limit exceeded -> create a fresh pre-verification request and track its new ID
+                case "RATE_LIMIT_EXCEEDED": {
+                    logger.warn("Post-submission KYC readiness hit rate limit; creating new pre-verification request", { user_id });
+
+                    const new_pre_verification = await cybrilla_pan_verification_service.create_pre_verification({
+                        pan: kyc_profile.pan,
+                        name: kyc_profile.full_name,
+                        date_of_birth: kyc_profile.dob,
+                    });
+
+                    if (new_pre_verification?.id) {
+                        await kyc_profile_service.upsert(user_id, {
+                            kyc_poll_pre_verification_id: new_pre_verification.id,
+                            kyc_poll_status: "PENDING",
+                            kyc_poll_submitted_at: new Date(),
+                            kyc_poll_response: new_pre_verification,
+                        });
+                    }
+
+                    return {
+                        status: "PENDING",
+                        pre_verification_id: new_pre_verification?.id,
+                        code: "kyc_rate_limit_exceeded",
+                    };
+                }
+
+                case "VERIFIED": {
                     logger.info("Cybrilla post-submission check verified! Completing approval", { user_id });
                     await kyc_profile_service.upsert(user_id, {
                         kyc_poll_response: pre_verification,
@@ -190,34 +243,16 @@ class KycApprovalServiceClass {
                     return { status: "VERIFIED", pre_verification };
                 }
 
-                // If readiness is failed with kyc_underprocess at KRA, check if throttle elapsed to retry
-                if (readiness?.status === "failed") {
-                    const code = readiness?.code;
-                    const last_submitted = kyc_profile.kyc_poll_submitted_at?.getTime() || 0;
-                    const time_since_last_check = now - last_submitted;
+                case "READINESS_FAILED": {
+                    const { code } = evaluation;
 
+                    // Keep under-process checks passive (no > 15 min throttle re-creation)
                     if (code === "kyc_underprocess") {
-                        logger.info("KRA KYC is still under process", { user_id, time_since_last_check });
+                        logger.info("KRA KYC is still under process", { user_id });
+                        await kyc_profile_service.upsert(user_id, {
+                            kyc_poll_response: pre_verification,
+                        });
                         return { status: "PENDING", code: "kyc_underprocess" };
-                        // If > 15 minutes have passed since last submit, submit a fresh pre_verification check to re-query KRA
-                        // if (time_since_last_check > RECHECK_THROTTLE_MS) {
-                        //     logger.info("Throttle elapsed, creating fresh pre-verification to re-query KRA", { user_id });
-                        //     const new_pre_verification = await cybrilla_pan_verification_service.create_pre_verification({
-                        //         pan: kyc_profile.pan,
-                        //         name: kyc_profile.full_name,
-                        //         date_of_birth: kyc_profile.dob,
-                        //     });
-
-                        //     if (new_pre_verification?.id) {
-                        //         await kyc_profile_service.upsert(user_id, {
-                        //             kyc_poll_pre_verification_id: new_pre_verification.id,
-                        //             kyc_poll_status: "PENDING",
-                        //             kyc_poll_submitted_at: new Date(),
-                        //             kyc_poll_response: new_pre_verification,
-                        //         });
-                        //     }
-                        // }
-
                     }
 
                     // Terminal failures (kyc_rejected, kyc_deactivated)
@@ -231,7 +266,11 @@ class KycApprovalServiceClass {
                         await user_onboarding_service.recompute_completion(user_id);
                         return { status: "FAILED", code };
                     }
+                    break;
                 }
+
+                case "IN_PROGRESS":
+                    break;
             }
 
             // Pre-verification still in progress

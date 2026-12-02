@@ -1,5 +1,5 @@
 import { PostHog } from "posthog-node";
-import logger from "../middleware/logger.js";
+import logger, { set_error_reporter } from "../middleware/logger.js";
 import { env } from "./config-env.js";
 
 const client = env.POSTHOG_API_KEY
@@ -46,6 +46,8 @@ export const capture_exception = (
         ...properties,
     });
 };
+
+set_error_reporter(capture_exception);
 
 export const is_feature_enabled = async (
     key: string,

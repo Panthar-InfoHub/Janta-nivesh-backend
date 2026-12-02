@@ -1,0 +1,3 @@
+-- AlterTable
+ALTER TABLE "MfHolding" ALTER COLUMN "absolute_return" SET DATA TYPE DECIMAL(16,4),
+ALTER COLUMN "xirr" SET DATA TYPE DECIMAL(16,4);

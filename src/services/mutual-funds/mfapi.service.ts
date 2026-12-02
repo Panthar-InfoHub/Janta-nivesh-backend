@@ -2,7 +2,16 @@ import axios from "axios";
 import logger from "../../middleware/logger.js";
 
 const MFAPI_BASE_URL = "https://api.mfapi.in";
-const AMFI_NAV_URL = "https://www.amfiindia.com/spages/NAVAll.txt";
+const AMFI_NAV_URLS = [
+    "https://www.amfiindia.com/spages/NAVAll.txt",
+    "https://portal.amfiindia.com/spages/NAVAll.txt",
+];
+const AMFI_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    "Accept": "text/plain,text/html,application/xhtml+xml,*/*;q=0.8",
+    "Accept-Language": "en-US,en;q=0.9",
+    "Cache-Control": "no-cache",
+};
 const REQUEST_TIMEOUT_MS = 15000;
 
 const AMFI_MONTHS: Record<string, string> = {
@@ -105,44 +114,56 @@ class MfApiServiceClass {
      * Returns null if AMFI is unreachable so callers can fall back to mfapi.in.
      */
     get_amfi_nav_map = async (): Promise<AmfiNavMap | null> => {
-        try {
-            logger.info("Fetching AMFI NAVAll.txt bulk feed");
-            const response = await axios.get<string>(AMFI_NAV_URL, {
-                timeout: 30000,
-                responseType: "text",
-            });
+        let lastError: any = null;
 
-            const text = typeof response.data === "string" ? response.data : "";
-            const by_isin = new Map<string, AmfiNavPoint>();
-            const by_scheme_code = new Map<number, AmfiNavPoint>();
+        for (const url of AMFI_NAV_URLS) {
+            try {
+                logger.info("Fetching AMFI NAVAll.txt bulk feed", { url });
+                const response = await axios.get<string>(url, {
+                    timeout: 30000,
+                    responseType: "text",
+                    headers: AMFI_HEADERS,
+                });
 
-            for (const line of text.split(/\r?\n/)) {
-                if (!line.includes(";")) continue;
-                const cols = line.split(";");
-                if (cols.length < 6) continue;
+                const text = typeof response.data === "string" ? response.data : "";
+                const by_isin = new Map<string, AmfiNavPoint>();
+                const by_scheme_code = new Map<number, AmfiNavPoint>();
 
-                const scheme_code = parseInt(cols[0].trim(), 10);
-                if (isNaN(scheme_code)) continue; // skips header row "Scheme Code;..."
+                for (const line of text.split(/\r?\n/)) {
+                    if (!line.includes(";")) continue;
+                    const cols = line.split(";");
+                    if (cols.length < 6) continue;
 
-                const nav = parseFloat(cols[cols.length - 2].trim());
-                const nav_date = this.parse_amfi_date(cols[cols.length - 1]);
-                if (isNaN(nav) || nav <= 0 || !nav_date) continue;
+                    const scheme_code = parseInt(cols[0].trim(), 10);
+                    if (isNaN(scheme_code)) continue; // skips header row "Scheme Code;..."
 
-                const point: AmfiNavPoint = { nav, nav_date };
-                by_scheme_code.set(scheme_code, point);
+                    const nav = parseFloat(cols[cols.length - 2].trim());
+                    const nav_date = this.parse_amfi_date(cols[cols.length - 1]);
+                    if (isNaN(nav) || nav <= 0 || !nav_date) continue;
 
-                const isin1 = cols[1].trim().toUpperCase();
-                const isin2 = cols[2].trim().toUpperCase();
-                if (isin1 && isin1 !== "-") by_isin.set(isin1, point);
-                if (isin2 && isin2 !== "-") by_isin.set(isin2, point);
+                    const point: AmfiNavPoint = { nav, nav_date };
+                    by_scheme_code.set(scheme_code, point);
+
+                    const isin1 = cols[1].trim().toUpperCase();
+                    const isin2 = cols[2].trim().toUpperCase();
+                    if (isin1 && isin1 !== "-") by_isin.set(isin1, point);
+                    if (isin2 && isin2 !== "-") by_isin.set(isin2, point);
+                }
+
+                logger.info(`AMFI NAVAll.txt parsed: ${by_scheme_code.size} schemes, ${by_isin.size} ISINs`, { url });
+                return { by_isin, by_scheme_code };
+            } catch (error: any) {
+                lastError = error;
+                logger.warn("AMFI NAVAll.txt attempt failed", {
+                    url,
+                    status: error?.response?.status,
+                    message: error?.message,
+                });
             }
-
-            logger.info(`AMFI NAVAll.txt parsed: ${by_scheme_code.size} schemes, ${by_isin.size} ISINs`);
-            return { by_isin, by_scheme_code };
-        } catch (error: any) {
-            logger.error("AMFI NAVAll.txt fetch failed, falling back to mfapi.in", error?.message ?? error);
-            return null;
         }
+
+        logger.error("AMFI NAVAll.txt fetch failed, falling back to mfapi.in", lastError?.message ?? lastError);
+        return null;
     }
 
     /** Latest NAV point for one scheme (with backoff retry on 429/5xx). Returns null on failure. */

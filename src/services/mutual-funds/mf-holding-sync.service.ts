@@ -11,6 +11,17 @@ import { fintech_primitive_mf_reports_service } from "../fintech-primitive/mf_re
 // up yet, left for the controllers themselves to call), and once nightly for every account via
 // job.service.ts's mf_holding_sync_job, which catches settlement that happens without the user
 // touching the app.
+// Matches @db.Decimal(16, 4) bounds in mf-holding.prisma (xirr, absolute_return).
+// Allows huge annualized XIRRs on brand-new investments (e.g. 299285840.88%) while still
+// guarding against non-finite or extreme values that could cause PostgreSQL numeric overflow.
+const MAX_DECIMAL_16_4 = 999_999_999_999.9999;
+
+function sanitize_decimal_16_4(value: number | null | undefined): number | null {
+    if (value === null || value === undefined || !Number.isFinite(value)) return null;
+    const rounded = Math.round(value * 10000) / 10000;
+    return Math.abs(rounded) <= MAX_DECIMAL_16_4 ? rounded : null;
+}
+
 class MfHoldingSyncServiceClass {
 
     sync_account = async (user_id: string, mf_investment_account: string, investment_account_old_id: number) => {
@@ -47,6 +58,11 @@ class MfHoldingSyncServiceClass {
                     select: { id: true },
                 });
 
+                const raw_absolute_return = invested_amount > 0
+                    ? ((current_value - invested_amount) / invested_amount) * 100
+                    : null;
+                const raw_xirr = xirr_by_isin.get(scheme.isin) ?? null;
+
                 // One flat object for both branches (same shape mf-transaction-plan.service.ts's
                 // upsert_from_fp uses) - splitting the identity fields (user_id, folio_number,
                 // isin) into a separate outer literal and spreading the rest in breaks Prisma's
@@ -65,11 +81,9 @@ class MfHoldingSyncServiceClass {
                     invested_amount,
                     current_value,
                     unrealized_gain: current_value - invested_amount,
-                    absolute_return: invested_amount > 0
-                        ? ((current_value - invested_amount) / invested_amount) * 100
-                        : null,
+                    absolute_return: sanitize_decimal_16_4(raw_absolute_return),
                     avg_nav: units > 0 ? invested_amount / units : null,
-                    xirr: xirr_by_isin.get(scheme.isin) ?? null,
+                    xirr: sanitize_decimal_16_4(raw_xirr),
                     raw_response: scheme as any,
                     synced_at: new Date(),
                 };
