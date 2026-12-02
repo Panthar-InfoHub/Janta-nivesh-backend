@@ -134,7 +134,7 @@ export const errorHandler: ErrorRequestHandler = (
     }
 
     if (!error.isOperational) {
-        logger.error("UNEXPECTED SYSTEM ERROR ==> ", err);
+        logger.error("UNEXPECTED SYSTEM ERROR ==> ", { err, skipPosthog: true });
     }
 
     const distinctId =
@@ -143,12 +143,14 @@ export const errorHandler: ErrorRequestHandler = (
         req.ip ||
         "anonymous";
 
-    capture_exception(err, distinctId, {
+    capture_exception(err instanceof Error ? err : error, distinctId, {
         path: req.originalUrl || req.url,
         method: req.method,
         errorType: error.errorType,
         message: error.message,
         statusCode: error.statusCode,
+        isOperational: error.isOperational,
+        ...(error.details !== undefined ? { details: error.details } : {}),
     });
 
     res.status(error.statusCode).json({

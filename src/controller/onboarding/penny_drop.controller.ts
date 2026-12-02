@@ -4,7 +4,7 @@ import logger from "../../middleware/logger.js";
 import { penny_drop_schema } from "../../lib/zod-schemas/penny-drop.schema.js";
 import { user_bank_details_service } from "../../services/user-bank-details.service.js";
 import { user_onboarding_service } from "../../services/kyc/user.onboarding.service.js";
-import { cybrilla_pan_verification_service } from "../../services/cybrilla/pan_verification.service.js";
+import { cybrilla_pan_verification_service, evaluate_pre_verification } from "../../services/cybrilla/pan_verification.service.js";
 import { reverse_penny_service } from "../../services/kyc/reverse_penny.service.js";
 import { fintech_primitive_bank_account_service } from "../../services/fintech-primitive/bank_account.service.js";
 import { user_service } from "../../services/user.service.js";
@@ -367,13 +367,73 @@ class PennyDropControllerClass {
                 kyc_profile.cybrilla_pre_verification_id
             );
 
-            const is_processing_complete = !!pre_verification?.completed_at;
+            const evaluation = evaluate_pre_verification(pre_verification);
             const bank_accounts = pre_verification?.bank_accounts ?? null;
             let is_verified = primary_bank.verification_status === "VERIFIED";
             let is_manual = primary_bank.verification_method === "CYBRILLA_MANUAL_VERIFICATION";
             let current_pre_verif_id: string | null = kyc_profile.cybrilla_pre_verification_id;
 
-            if (is_processing_complete && Array.isArray(bank_accounts) && bank_accounts.length > 0) {
+            // Rate-limit recovery: re-create pre-verification with bank_accounts attached
+            if (evaluation.outcome === "RATE_LIMIT_EXCEEDED") {
+                if (!kyc_profile.pan || !kyc_profile.full_name || !kyc_profile.dob) {
+                    throw new AppError("Complete PAN verification first", 400, "PAN_VERIFICATION_REQUIRED");
+                }
+
+                logger.warn("Bank pre-verification hit rate limit; creating new pre-verification request", { user_id });
+
+                const new_pre_verification = await cybrilla_pan_verification_service.create_pre_verification({
+                    pan: kyc_profile.pan,
+                    name: kyc_profile.full_name,
+                    date_of_birth: kyc_profile.dob,
+                    bank_accounts: [{
+                        account_number: primary_bank.account_no,
+                        ifsc_code: primary_bank.ifsc_code,
+                        account_type: primary_bank.account_type || "savings",
+                        ...(is_manual ? { verify_manually_if_required: true } : {}),
+                    }],
+                });
+
+                const new_pre_verif_id = new_pre_verification?.id ?? null;
+
+                await Promise.all([
+                    new_pre_verif_id
+                        ? db.kycProfile.update({
+                            where: { user_id },
+                            data: { cybrilla_pre_verification_id: new_pre_verif_id },
+                        })
+                        : Promise.resolve(),
+                    is_manual && new_pre_verif_id
+                        ? db.userBankDetails.update({
+                            where: { id: primary_bank.id },
+                            data: { provider_reference_id: new_pre_verif_id },
+                        })
+                        : Promise.resolve(),
+                    db.userOnboarding.update({
+                        where: { user_id },
+                        data: { penny_drop_status: "IN_PROGRESS" },
+                    }),
+                ]);
+
+                const onboarding = await user_onboarding_service.get_status_summary(user_id);
+
+                res.status(200).json({
+                    success: true,
+                    message: "Bank verification re-initiated",
+                    data: {
+                        pre_verification_id: new_pre_verif_id ?? current_pre_verif_id,
+                        status: new_pre_verification?.status,
+                        is_processing_complete: false,
+                        verification_status: "IN_PROGRESS",
+                        is_manual_verification: is_manual,
+                        tat: is_manual ? "24 hours" : null,
+                        bank_accounts: new_pre_verification?.bank_accounts ?? null,
+                        onboarding,
+                    },
+                });
+                return;
+            }
+
+            if (evaluation.outcome !== "IN_PROGRESS" && Array.isArray(bank_accounts) && bank_accounts.length > 0) {
                 const bank_result = bank_accounts[0];
 
                 if (bank_result.status === "verified") {

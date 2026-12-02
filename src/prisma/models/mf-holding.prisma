@@ -38,13 +38,13 @@ model MfHolding {
   invested_amount Decimal  @db.Decimal(14, 2)
   current_value   Decimal  @db.Decimal(14, 2)
   unrealized_gain Decimal? @db.Decimal(14, 2)
-  absolute_return Decimal? @db.Decimal(8, 4) // percent
+  absolute_return Decimal? @db.Decimal(16, 4) // percent
   avg_nav         Decimal? @db.Decimal(12, 4) // invested_amount / units, computed on our side
 
   // From scheme_wise_returns, which FP only breaks down per-scheme, not per-folio (see the FP
   // client's comment). If a scheme sits in two folios both rows carry the same xirr - that's a
   // known FP limitation, not a bug here.
-  xirr Decimal? @db.Decimal(8, 4)
+  xirr Decimal? @db.Decimal(16, 4)
 
   raw_response Json? // the FP scheme entry this row was built from, forward-compat escape hatch
   synced_at    DateTime @default(now())

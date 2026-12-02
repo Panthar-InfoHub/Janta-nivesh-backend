@@ -2,7 +2,7 @@ import { NextFunction, Request, Response } from "express";
 import AppError from "../../middleware/error.middleware.js";
 import logger from "../../middleware/logger.js";
 import { pan_verification_schema } from "../../lib/zod-schemas/kyc-onboarding.schema.js";
-import { cybrilla_pan_verification_service } from "../../services/cybrilla/pan_verification.service.js";
+import { cybrilla_pan_verification_service, evaluate_pre_verification } from "../../services/cybrilla/pan_verification.service.js";
 import { kyc_profile_service } from "../../services/kyc/kyc-profile.service.js";
 import { user_onboarding_service } from "../../services/kyc/user.onboarding.service.js";
 import { user_bank_details_service } from "../../services/user-bank-details.service.js";
@@ -114,23 +114,19 @@ class PanVerificationControllerClass {
 
             await kyc_profile_service.update_pre_verification_status(user_id, pre_verification);
 
-            if (!pre_verification?.completed_at) {
+            const evaluation = evaluate_pre_verification(pre_verification);
+
+            if (evaluation.outcome === "IN_PROGRESS") {
                 logger.warn(`PAN readiness check of user ${user_id} is not completed yet, Kindly refetch again after sometime `)
                 throw new AppError(`PAN readiness check is not completed yet, Kindly refetch again after some time`, 400, `PAN_READINESS_CHECK_IN_PROGRESS`)
             }
 
             const is_processing_complete = !!pre_verification?.completed_at;
 
-            if (is_processing_complete) {
-                const readiness = pre_verification?.readiness;
-                const pan_obj = pre_verification?.pan;
-                const name_obj = pre_verification?.name;
-                const dob_obj = pre_verification?.date_of_birth;
-
-                // 1. Check PAN Hash Status (highest priority - invalid PAN / Aadhaar unlinked)
-                if (pan_obj?.status === "failed") {
-                    const code = pan_obj?.code;
-                    logger.error("PAN verification failed", { code, reason: pan_obj?.reason });
+            switch (evaluation.outcome) {
+                case "PAN_FAILED": {
+                    const { code, reason } = evaluation;
+                    logger.error("PAN verification failed", { code, reason });
                     await user_onboarding_service.update_stage(user_id, {
                         readiness_status: "FAILED",
                         current_stage: "PAN_VERIFICATION",
@@ -144,14 +140,13 @@ class PanVerificationControllerClass {
                         case "upstream_error":
                             throw new AppError("Upstream error contacting IT department for PAN verification.", 502, "PAN_UPSTREAM_ERROR");
                         default:
-                            throw new AppError(`PAN verification failed: ${pan_obj?.reason || code || "Unknown error"}`, 400, "PAN_VERIFICATION_FAILED");
+                            throw new AppError(`PAN verification failed: ${reason || code || "Unknown error"}`, 400, "PAN_VERIFICATION_FAILED");
                     }
                 }
 
-                // 2. Check Name Hash Status
-                if (name_obj?.status === "failed") {
-                    const code = name_obj?.code;
-                    logger.error("Name verification failed", { code, reason: name_obj?.reason });
+                case "NAME_FAILED": {
+                    const { code, reason } = evaluation;
+                    logger.error("Name verification failed", { code, reason });
                     await user_onboarding_service.update_stage(user_id, {
                         readiness_status: "FAILED",
                         ...(code === "mismatch"
@@ -165,14 +160,13 @@ class PanVerificationControllerClass {
                         case "upstream_error":
                             throw new AppError("Upstream error contacting IT department for Name verification", 502, "NAME_UPSTREAM_ERROR");
                         default:
-                            throw new AppError(`Name verification failed: ${name_obj?.reason || code || "Unknown error"}`, 400, "NAME_VERIFICATION_FAILED");
+                            throw new AppError(`Name verification failed: ${reason || code || "Unknown error"}`, 400, "NAME_VERIFICATION_FAILED");
                     }
                 }
 
-                // 3. Check Date of Birth Hash Status
-                if (dob_obj?.status === "failed") {
-                    const code = dob_obj?.code;
-                    logger.error("Date of birth verification failed", { code, reason: dob_obj?.reason });
+                case "DOB_FAILED": {
+                    const { code, reason } = evaluation;
+                    logger.error("Date of birth verification failed", { code, reason });
                     await user_onboarding_service.update_stage(user_id, {
                         readiness_status: "FAILED",
                         ...(code === "mismatch"
@@ -186,29 +180,64 @@ class PanVerificationControllerClass {
                         case "upstream_error":
                             throw new AppError("Upstream error contacting IT department for Date of Birth verification", 502, "DOB_UPSTREAM_ERROR");
                         default:
-                            throw new AppError(`Date of Birth verification failed: ${dob_obj?.reason || code || "Unknown error"}`, 400, "DOB_VERIFICATION_FAILED");
+                            throw new AppError(`Date of Birth verification failed: ${reason || code || "Unknown error"}`, 400, "DOB_VERIFICATION_FAILED");
                     }
                 }
 
-                // 4. Check Readiness Status (checked after PAN/Name/DOB identity checks pass)
-                if (readiness?.status === "failed" || readiness?.code === "kyc_rate_limit_exceeded") {
-                    const code = readiness?.code;
-                    logger.error("Readiness check failed", { code, reason: readiness?.reason });
-                    const requires_kyc_form = [
-                        "kyc_unavailable",
-                        "kyc_rejected",
-                        "kyc_incomplete",
-                        "kyc_onhold",
-                        "kyc_legacy",
-                    ].includes(code);
+                // Cybrilla rate-limit recovery: keep readiness IN_PROGRESS and submit a fresh request
+                case "RATE_LIMIT_EXCEEDED": {
+                    if (!kyc_profile.pan || !kyc_profile.full_name || !kyc_profile.dob) {
+                        throw new AppError("Complete basic details first", 400, "BASIC_DETAILS_REQUIRED");
+                    }
+
+                    logger.warn("PAN readiness hit rate limit; creating new pre-verification request", { user_id });
+
+                    await user_onboarding_service.update_stage(user_id, { readiness_status: "IN_PROGRESS" });
+
+                    const new_pre_verification = await cybrilla_pan_verification_service.create_pre_verification({
+                        pan: kyc_profile.pan,
+                        name: kyc_profile.full_name,
+                        date_of_birth: kyc_profile.dob,
+                    });
+
+                    if (!new_pre_verification?.id) {
+                        logger.error("Cybrilla re-submitted pre-verification response missing id ==> ", new_pre_verification);
+                        throw new AppError("PAN readiness check failed to initiate", 502, "PAN_READINESS_CHECK_FAILED");
+                    }
+
+                    await kyc_profile_service.upsert_pre_verification(user_id, {
+                        pan: kyc_profile.pan,
+                        full_name: kyc_profile.full_name,
+                        dob: kyc_profile.dob,
+                        pre_verification_response: new_pre_verification,
+                    });
+
+                    const onboarding = await user_onboarding_service.get_status_summary(user_id);
+
+                    res.status(200).json({
+                        success: true,
+                        message: "PAN readiness check re-initiated",
+                        data: {
+                            pre_verification_id: new_pre_verification.id,
+                            status: new_pre_verification.status,
+                            is_processing_complete: false,
+                            readiness: new_pre_verification.readiness ?? null,
+                            bank_accounts: new_pre_verification.bank_accounts ?? null,
+                            onboarding,
+                        },
+                    });
+                    return;
+                }
+
+                case "READINESS_FAILED": {
+                    const { code, reason, requires_kyc_form } = evaluation;
+                    logger.error("Readiness check failed", { code, reason });
                     await user_onboarding_service.update_stage(user_id, {
                         readiness_status: "FAILED",
                         current_stage: requires_kyc_form ? "KYC_VERIFICATION" : "PAN_VERIFICATION",
                     });
 
                     switch (code) {
-                        case "kyc_rate_limit_exceeded":
-                            throw new AppError("KYC check limit reached for this PAN. Please retry after some time.", 429, "READINESS_RATE_LIMIT_EXCEEDED");
                         case "kyc_unavailable":
                         case "kyc_rejected":
                             throw new AppError("KYC unavailable or rejected. Submit a new KYC form via KYC Forms API.", 400, "READINESS_KYC_NEW_REQUIRED");
@@ -223,15 +252,13 @@ class PanVerificationControllerClass {
                         case "upstream_error":
                             throw new AppError("Upstream error during readiness check. Please retry after some time.", 502, "READINESS_UPSTREAM_ERROR");
                         default:
-                            throw new AppError(`Readiness check failed: ${readiness?.reason || code || "Unknown error"}`, 400, "READINESS_FAILED");
+                            throw new AppError(`Readiness check failed: ${reason || code || "Unknown error"}`, 400, "READINESS_FAILED");
                     }
                 }
 
-                // All checks passed! Advance readiness_status and current_stage in UserOnboarding.
-                // Only move current_stage forward the FIRST time - this same endpoint gets
-                // polled again after penny drop (now with bank_accounts attached), and by then
-                // the user is already past this stage - don't regress the cursor on that poll.
-                if (readiness?.status === "verified" && pan_obj?.status === "verified" && name_obj?.status === "verified" && dob_obj?.status === "verified") {
+                case "VERIFIED": {
+                    // Advance readiness_status and current_stage only the FIRST time (this endpoint
+                    // is also polled after penny drop when the user is already past PAN_VERIFICATION).
                     logger.info("PAN readiness and hashes verified successfully", { user_id });
 
                     const onboarding_before = await user_onboarding_service.get_or_create(user_id);
@@ -240,27 +267,28 @@ class PanVerificationControllerClass {
                         kyc_status: "VERIFIED",
                         ...(onboarding_before.current_stage === "PAN_VERIFICATION" ? { current_stage: "EMAIL_VERIFICATION" } : {}),
                     });
+                    break;
                 }
-
-                // Bank account verification (only present once penny drop has fired a second
-                // pre_verification with bank_accounts attached) - sync UserBankDetails & evaluate outcome
-                const bank_accounts = pre_verification?.bank_accounts;
-                if (Array.isArray(bank_accounts) && bank_accounts.length > 0) {
-                    const primary_bank = await user_bank_details_service.get_primary(user_id);
-                    if (primary_bank) {
-                        await penny_drop_controller.handle_bank_verification_result(
-                            user_id,
-                            primary_bank.id,
-                            bank_accounts[0],
-                            kyc_profile
-                        );
-                    }
-                }
-
-                // Sync investment account if investor profile is already created, and recompute onboarding completion
-                await sync_investment_account(user_id);
-                await user_onboarding_service.recompute_completion(user_id);
             }
+
+            // Bank account verification (only present once penny drop has fired a second
+            // pre_verification with bank_accounts attached) - sync UserBankDetails & evaluate outcome
+            const bank_accounts = pre_verification?.bank_accounts;
+            if (Array.isArray(bank_accounts) && bank_accounts.length > 0) {
+                const primary_bank = await user_bank_details_service.get_primary(user_id);
+                if (primary_bank) {
+                    await penny_drop_controller.handle_bank_verification_result(
+                        user_id,
+                        primary_bank.id,
+                        bank_accounts[0],
+                        kyc_profile
+                    );
+                }
+            }
+
+            // Sync investment account if investor profile is already created, and recompute onboarding completion
+            await sync_investment_account(user_id);
+            await user_onboarding_service.recompute_completion(user_id);
 
             const onboarding = await user_onboarding_service.get_status_summary(user_id);
 
