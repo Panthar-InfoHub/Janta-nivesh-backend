@@ -190,6 +190,74 @@ class MfPurchasePlanControllerClass {
     }
 
     /**
+     * Polls FP for the 1st installment order generated after confirming a systematic plan,
+     * upserts it, and either fetches its existing payment or creates a new UPI payment.
+     */
+    private resolve_first_installment_payment = async (
+        user_id: string,
+        fp_purchase_plan_id: string,
+        payment_postback_url?: string,
+        max_attempts = 8,
+        delay_ms = 1000
+    ) => {
+        let order_items: any[] = [];
+        for (let attempt = 0; attempt < max_attempts; attempt++) {
+            const raw = await fintech_primitive_mf_purchase_service.get_purchases_by_plan_id(fp_purchase_plan_id);
+            const list = Array.isArray(raw?.data) ? raw.data : Array.isArray(raw) ? raw : [];
+            if (list.length > 0) {
+                order_items = list;
+                break;
+            }
+            if (attempt < max_attempts - 1 && delay_ms > 0) {
+                await new Promise((resolve) => setTimeout(resolve, delay_ms));
+            }
+        }
+
+        if (order_items.length === 0) {
+            return { order: null, payment: null };
+        }
+
+        const saved_order = await mf_transaction_plan_service.upsert_from_fp(
+            user_id,
+            "PURCHASE",
+            order_items[0],
+            false
+        );
+
+        let payment: any = null;
+        if (saved_order.fp_payment_id) {
+            // Idempotent reuse when fallback endpoint is polled after payment already exists
+            payment = await fintech_primitive_payment_service.fetch_payment(saved_order.fp_payment_id);
+        } else {
+            const primary_bank = await user_bank_details_service.get_primary(user_id);
+            if (primary_bank?.fp_bank_account_old_id && saved_order.fp_old_id) {
+                payment = await fintech_primitive_payment_service.create_payment({
+                    amc_order_ids: [saved_order.fp_old_id],
+                    bank_account_id: primary_bank.fp_bank_account_old_id,
+                    payment_postback_url,
+                });
+
+                if (payment?.id) {
+                    const payment_id = String(payment.id);
+                    await mf_transaction_plan_service.set_payment_id(saved_order.id, payment_id);
+                    if (payment.status) {
+                        await mf_transaction_plan_service.set_payment_status(saved_order.id, payment.status);
+                    }
+                }
+            }
+        }
+
+        return {
+            order: saved_order,
+            payment: payment ? {
+                id: String(payment.id),
+                status: payment.status ?? null,
+                payment_url: payment.token_url || payment.payment_url || null,
+            } : null,
+        };
+    }
+
+    /**
      * Step 2 - verify the OTP, then immediately call FP's Update Purchase Plan API with
      * consent + state: "confirmed". Requires an APPROVED mandate as payment_source, per the
      * docs' ondc note - the plan already has one set from create, so just re-checked here.
@@ -239,45 +307,15 @@ class MfPurchasePlanControllerClass {
 
             if (updated.generate_first_installment_now || (updated.plan_type === "PURCHASE" && updated.systematic)) {
                 try {
-                    let order_items: any[] = [];
-                    for (let attempt = 0; attempt < 3; attempt++) {
-                        const raw = await fintech_primitive_mf_purchase_service.get_purchases_by_plan_id(fp_purchase_plan_id);
-                        const list = Array.isArray(raw?.data) ? raw.data : Array.isArray(raw) ? raw : [];
-                        if (list.length > 0) {
-                            order_items = list;
-                            break;
-                        }
-                        if (attempt < 2) {
-                            await new Promise((resolve) => setTimeout(resolve, 800));
-                        }
-                    }
-
-                    if (order_items.length > 0) {
-                        const saved_order = await mf_transaction_plan_service.upsert_from_fp(
-                            user_id,
-                            "PURCHASE",
-                            order_items[0],
-                            false
-                        );
-                        order = saved_order;
-
-                        const primary_bank = await user_bank_details_service.get_primary(user_id);
-                        if (primary_bank?.fp_bank_account_old_id && saved_order.fp_old_id) {
-                            payment = await fintech_primitive_payment_service.create_payment({
-                                amc_order_ids: [saved_order.fp_old_id],
-                                bank_account_id: primary_bank.fp_bank_account_old_id,
-                                payment_postback_url,
-                            });
-
-                            if (payment?.id) {
-                                const payment_id = String(payment.id);
-                                await mf_transaction_plan_service.set_payment_id(saved_order.id, payment_id);
-                                if (payment.status) {
-                                    await mf_transaction_plan_service.set_payment_status(saved_order.id, payment.status);
-                                }
-                            }
-                        }
-                    }
+                    const resolved = await this.resolve_first_installment_payment(
+                        user_id,
+                        fp_purchase_plan_id,
+                        payment_postback_url,
+                        8,
+                        1000
+                    );
+                    order = resolved.order;
+                    payment = resolved.payment;
                 } catch (err: any) {
                     logger.error("Error creating 1st installment payment for SIP plan ==> ", err?.message || err);
                 }
@@ -289,16 +327,53 @@ class MfPurchasePlanControllerClass {
                 data: {
                     ...updated,
                     order,
-                    payment: payment ? {
-                        id: String(payment.id),
-                        status: payment.status ?? null,
-                        payment_url: payment.token_url || payment.payment_url || null,
-                    } : null,
+                    payment,
                 }
             });
             return;
         } catch (error) {
             logger.error("Error in verify_confirmation_otp controller:", error);
+            next(error);
+            return;
+        }
+    }
+
+    /**
+     * Fallback endpoint for frontend when verify-otp returned payment: null because FP
+     * took longer than ~7s to generate the 1st installment order.
+     */
+    get_first_installment_payment = async (req: Request, res: Response, next: NextFunction) => {
+        try {
+            const user_id = req.user?.id!;
+            const fp_purchase_plan_id = req.params.id as string;
+            const payment_postback_url = typeof req.body?.payment_postback_url === "string"
+                ? req.body.payment_postback_url
+                : undefined;
+
+            const plan = await mf_transaction_plan_service.get_by_fp_id(user_id, fp_purchase_plan_id);
+            if (!plan) {
+                throw new AppError("Purchase plan not found", 404, "MF_PURCHASE_PLAN_NOT_FOUND");
+            }
+
+            const { order, payment } = await this.resolve_first_installment_payment(
+                user_id,
+                fp_purchase_plan_id,
+                payment_postback_url,
+                1,
+                0
+            );
+
+            res.status(200).json({
+                success: true,
+                message: payment ? "First installment payment fetched" : "First installment order not ready yet",
+                data: {
+                    order,
+                    payment,
+                },
+            });
+            return;
+        } catch (error) {
+            logger.error("Error in get_first_installment_payment controller:", error);
             next(error);
             return;
         }
