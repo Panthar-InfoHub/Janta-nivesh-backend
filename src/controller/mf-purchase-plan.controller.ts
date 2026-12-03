@@ -291,8 +291,8 @@ class MfPurchasePlanControllerClass {
                     order,
                     payment: payment ? {
                         id: String(payment.id),
-                        status: payment.status,
-                        payment_url: payment.payment_url,
+                        status: payment.status ?? null,
+                        payment_url: payment.token_url || payment.payment_url || null,
                     } : null,
                 }
             });

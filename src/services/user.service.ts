@@ -242,6 +242,7 @@ class UserServiceClass {
                     : false,
                 user_bank_details: options?.user_bank_details ?? false,
                 onboarding: options?.onboarding ?? false,
+                kyc_profile: true
                 // kyc_types: options?.kyc_types ? {
                 //     select: {
                 //         kyc_type: true,
