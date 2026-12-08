@@ -142,9 +142,9 @@ class JobServiceClass {
      * Backfill/refresh AMC logos on MfProduct from logo_data_v2.json for all schemes with amc_id.
      * Can be run independently without calling external FP endpoints.
      */
-    mf_logo_sync_job = async () => {
-        logger.info("Starting MF AMC logo sync job...");
-        return await mf_scheme_v1_sync_service.sync_all_logos();
+    mf_logo_sync_job = async (created_since?: Date) => {
+        logger.info("Starting MF AMC logo sync job...", { created_since });
+        return await mf_scheme_v1_sync_service.sync_all_logos(created_since);
     };
 
     /**
@@ -409,7 +409,7 @@ class JobServiceClass {
      * Returns the unmatched ISINs: those funds have no code, so mf_nav_daily_job will skip them
      * and they'll never get a NAV until someone looks into why.
      */
-    mf_scheme_code_sync_job = async () => {
+    mf_scheme_code_sync_job = async (created_since?: Date) => {
         const master = await mfapi_service.get_master_list();
 
         const isin_to_code = new Map<string, number>();
@@ -420,7 +420,10 @@ class JobServiceClass {
         }
         logger.info(`mfapi isin map built: ${isin_to_code.size} ISINs across ${master.length} schemes`);
 
-        const products = await db.mfProduct.findMany({ select: { id: true, isin: true, scheme_code: true } });
+        const products = await db.mfProduct.findMany({
+            where: created_since ? { createdAt: { gte: created_since } } : undefined,
+            select: { id: true, isin: true, scheme_code: true },
+        });
 
         logger.debug(`Total products to updates scheme code --> ${products.length}`)
 
@@ -462,8 +465,9 @@ class JobServiceClass {
      * One HTTP call per fund - mfapi has no bulk latest-NAV endpoint - so concurrency is capped.
      * A fund that fails is collected and reported, never aborts the batch.
      */
-    mf_nav_daily_job = async () => {
+    mf_nav_daily_job = async (created_since?: Date) => {
         const products = await db.mfProduct.findMany({
+            where: created_since ? { createdAt: { gte: created_since } } : undefined,
             select: { id: true, isin: true, scheme_code: true },
         });
 
@@ -571,8 +575,8 @@ class JobServiceClass {
         };
     }
 
-    calculate_all_mf_metrics = async () => {
-        logger.info("Starting MF Metrics calculation job...");
+    calculate_all_mf_metrics = async (created_since?: Date) => {
+        logger.info("Starting MF Metrics calculation job...", { created_since });
         try {
             let cursor: string | null = null;
             const BATCH_SIZE = 500;
@@ -583,7 +587,11 @@ class JobServiceClass {
                     take: BATCH_SIZE,
                     skip: cursor ? 1 : 0,
                     cursor: cursor ? { id: cursor } : undefined,
-                    where: { latest_nav: { not: null }, latest_nav_date: { not: null } },
+                    where: {
+                        latest_nav: { not: null },
+                        latest_nav_date: { not: null },
+                        ...(created_since ? { createdAt: { gte: created_since } } : {}),
+                    },
                     select: { id: true, latest_nav: true, latest_nav_date: true },
                     orderBy: { id: 'asc' }
                 });
@@ -724,21 +732,26 @@ class JobServiceClass {
      * pre-go-live seed; add a "skip funds that already have history" guard before making it
      * routine, otherwise re-running to pick up newly-imported funds refetches the whole catalogue.
      */
-    nav_history_job = async () => {
+    nav_history_job = async (created_since?: Date) => {
         let cursor: string | null = null;
         const BATCH_SIZE = 100;
         const limit = pLimit(2); // whole-history payloads are heavy and mfapi is a free public API
 
         let processed = 0;
         let inserted_total = 0;
+        const amfi_fallback_products: { id: string; isin: string }[] = [];
 
         while (true) {
             // Cursor pagination so the whole catalogue never sits in memory at once.
+            // When created_since is provided (e.g. newly imported SIF funds), include rows even
+            // if scheme_code is null so they fall through to AMFI's historical NAV feed.
             const products = await db.mfProduct.findMany({
                 take: BATCH_SIZE,
                 skip: cursor ? 1 : 0,
                 cursor: cursor ? { id: cursor } : undefined,
-                where: { scheme_code: { not: null } },
+                where: created_since
+                    ? { createdAt: { gte: created_since } }
+                    : { scheme_code: { not: null } },
                 select: { id: true, isin: true, scheme_code: true },
                 orderBy: { id: "asc" },
             });
@@ -746,7 +759,13 @@ class JobServiceClass {
             if (products.length === 0) break;
 
             const results = await Promise.allSettled(
-                products.map(product => limit(() => this.process_nav_history(product)))
+                products.map(product => limit(async () => {
+                    const count = await this.process_nav_history(product);
+                    if (count === 0) {
+                        amfi_fallback_products.push({ id: product.id, isin: product.isin });
+                    }
+                    return count;
+                }))
             );
 
             for (const result of results) {
@@ -756,6 +775,36 @@ class JobServiceClass {
             logger.info(`[NAV HISTORY] Processed ${processed} funds, ${inserted_total} points inserted so far`);
 
             cursor = products[products.length - 1].id;
+        }
+
+        // Fallback to AMFI DownloadNAVHistoryReport_Po.aspx for SIF funds or schemes missing on mfapi.in
+        if (amfi_fallback_products.length > 0 && created_since) {
+            const target_isins = new Set(amfi_fallback_products.map((p) => p.isin.trim().toUpperCase()));
+            logger.info(`[NAV HISTORY] Running AMFI history fallback for ${target_isins.size} funds`);
+            const history_by_isin = await mfapi_service.get_amfi_history_by_isins(target_isins);
+
+            for (const product of amfi_fallback_products) {
+                const points = history_by_isin.get(product.isin.trim().toUpperCase()) ?? [];
+                if (points.length === 0) continue;
+
+                const CHUNK = 1000;
+                let inserted = 0;
+                const rows = points.map((p) => ({
+                    mf_product_id: product.id,
+                    nav: p.nav,
+                    nav_date: p.nav_date,
+                }));
+
+                for (let i = 0; i < rows.length; i += CHUNK) {
+                    const chunk = await db.mfNavHistory.createMany({
+                        data: rows.slice(i, i + CHUNK),
+                        skipDuplicates: true,
+                    });
+                    inserted += chunk.count;
+                }
+                inserted_total += inserted;
+                logger.info(`[NAV HISTORY][AMFI] ${product.isin}: ${inserted} new points (of ${rows.length} fetched)`);
+            }
         }
 
         const result = { total: processed, points_inserted: inserted_total };

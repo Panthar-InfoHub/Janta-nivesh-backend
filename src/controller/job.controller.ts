@@ -6,6 +6,21 @@ import logger from "../middleware/logger.js";
 import { job_service } from "../services/job.service.js";
 import { db } from "../server.js";
 
+function parse_created_since(req: Request): Date | undefined {
+    const raw = (req.body?.created_since || req.query?.created_since) as string | undefined;
+    if (raw) {
+        const parsed = new Date(raw);
+        if (!isNaN(parsed.getTime())) return parsed;
+    }
+    const today_only = req.body?.today_only === true || req.query?.today_only === "true";
+    if (today_only) {
+        const startOfToday = new Date();
+        startOfToday.setUTCHours(0, 0, 0, 0);
+        return startOfToday;
+    }
+    return undefined;
+}
+
 class JobControllerClass {
 
     get_blostem_token = async () => {
@@ -82,7 +97,8 @@ class JobControllerClass {
 
             logger.info("Running MF NAV history backfill job...");
 
-            const data = await job_service.nav_history_job();
+            const created_since = parse_created_since(req);
+            const data = await job_service.nav_history_job(created_since);
 
             res.status(200).json({
                 success: true,
@@ -151,17 +167,18 @@ class JobControllerClass {
      */
     mf_scheme_code_sync_job = async (req: Request, res: Response, next: NextFunction) => {
         try {
-            // const scheduler_token = req.headers["x-scheduler-token"];
-            // const secret = process.env.SCHEDULER_SECRET || "default_secret";
+            const scheduler_token = req.headers["x-scheduler-token"];
+            const secret = process.env.SCHEDULER_SECRET;
 
-            // if (scheduler_token !== secret) {
-            //     console.warn(`[SECURITY] Unauthorized attempt to access mf scheme code sync job with token: ${scheduler_token}`);
-            //     throw new AppError("Unauthorized: Invalid or missing scheduler token", 401, "Unauthorized");
-            // }
+            if (scheduler_token !== secret) {
+                console.warn(`[SECURITY] Unauthorized attempt to access mf scheme code sync job with token: ${scheduler_token}`);
+                throw new AppError("Unauthorized: Invalid or missing scheduler token", 401, "Unauthorized");
+            }
 
             logger.info("Running MF scheme code sync job...");
 
-            const data = await job_service.mf_scheme_code_sync_job();
+            const created_since = parse_created_since(req);
+            const data = await job_service.mf_scheme_code_sync_job(created_since);
 
             res.status(200).json({
                 success: true,
@@ -192,7 +209,8 @@ class JobControllerClass {
 
             logger.info("Running MF daily NAV job...");
 
-            const data = await job_service.mf_nav_daily_job();
+            const created_since = parse_created_since(req);
+            const data = await job_service.mf_nav_daily_job(created_since);
 
             logger.info(`MF daily NAV job completed. Results --> `, data)
 
@@ -220,7 +238,8 @@ class JobControllerClass {
             }
 
             logger.info("Running MF metrics calculation job...");
-            await job_service.calculate_all_mf_metrics();
+            const created_since = parse_created_since(req);
+            await job_service.calculate_all_mf_metrics(created_since);
 
             res.status(200).json({
                 success: true,
@@ -323,7 +342,8 @@ class JobControllerClass {
                 );
             }
             logger.info("Running MF logo sync job...");
-            const data = await job_service.mf_logo_sync_job();
+            const created_since = parse_created_since(req);
+            const data = await job_service.mf_logo_sync_job(created_since);
             res.status(200).json({
                 success: true,
                 message: "MF logo sync job completed successfully",

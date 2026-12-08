@@ -10,6 +10,7 @@ export const MF_SECTION_TAGS = [
     "hybrid",
     "others",
     "debt",
+    "sif",
 ] as const;
 
 export type MfSectionTag = (typeof MF_SECTION_TAGS)[number];
@@ -24,6 +25,7 @@ export const MF_SECTION_TITLES: Record<MfSectionTag, string> = {
     hybrid: "Hybrid",
     others: "Other",
     debt: "Debt",
+    sif: "SIF",
 };
 
 export const FUND_CATEGORIES = ["all", "equity", "debt", "liquid"] as const;

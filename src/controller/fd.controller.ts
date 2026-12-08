@@ -1,22 +1,21 @@
-import { NextFunction, Request, Response } from "express";
-import crypto from "crypto";
 import axios from "axios";
-import logger from "../middleware/logger.js";
-import { FdCustomerType, FdPayoutFrequency } from "../prisma/generated/prisma/enums.js";
-import { fd_service } from "../services/fd/fd.service.js";
-import AppError from "../middleware/error.middleware.js";
-import { fd_transaction_service } from "../services/fd.transaction.service.js";
+import crypto from "crypto";
+import { NextFunction, Request, Response } from "express";
 import { env } from "../lib/config-env.js";
-import { user_service } from "../services/user.service.js";
 import { redis_buffer_client } from "../lib/redis.js";
-import { zoho_webhook_service } from "../services/zoho.webhook.service.js";
 import {
     build_fd_list_cache_key,
     compress_json,
     decompress_json,
     get_fd_search_query
 } from "../lib/utils.js";
-import { job_controller } from "./job.controller.js";
+import AppError from "../middleware/error.middleware.js";
+import logger from "../middleware/logger.js";
+import { FdCustomerType, FdPayoutFrequency } from "../prisma/generated/prisma/enums.js";
+import { fd_transaction_service } from "../services/fd.transaction.service.js";
+import { fd_service } from "../services/fd/fd.service.js";
+import { user_service } from "../services/user.service.js";
+import { zoho_webhook_service } from "../services/zoho.webhook.service.js";
 
 class FdControllerClass {
 
