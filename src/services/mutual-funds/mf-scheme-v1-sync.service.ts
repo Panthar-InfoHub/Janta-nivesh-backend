@@ -172,8 +172,8 @@ class MfSchemeV1SyncServiceClass {
      * Backfill/sync img_url for all MfProducts whose MfSchemePlan has an amc_id.
      * Useful for updating logos across all existing funds instantly from logo_data_v2.json.
      */
-    sync_all_logos = async () => {
-        logger.info("Starting AMC logo backfill for all funds from logo_data_v2.json...");
+    sync_all_logos = async (created_since?: Date) => {
+        logger.info("Starting AMC logo backfill for all funds from logo_data_v2.json...", { created_since });
         const map = this.load_logo_map();
         if (map.size === 0) {
             logger.warn("No logos found in logo_data_v2.json to backfill");
@@ -181,7 +181,10 @@ class MfSchemeV1SyncServiceClass {
         }
 
         const plans = await db.mfSchemePlan.findMany({
-            where: { amc_id: { not: null } },
+            where: {
+                amc_id: { not: null },
+                ...(created_since ? { mf_product: { createdAt: { gte: created_since } } } : {}),
+            },
             select: { id: true, mf_product_id: true, amc_id: true },
         });
 

@@ -36,18 +36,29 @@ export type GetFundsOptions = {
     limit: number;
 };
 
-// Flexible metrics: fund has at least 1Y, 3Y, or 5Y return track record.
-// Prevents newer, high-performing funds under 5 years old from being completely excluded.
+// Flexible metrics: fund has at least 1Y, 3Y, or 5Y return track record, OR is an SIF fund
+// (newly launched Specialised Investment Funds with <1Y history).
 const FLEXIBLE_METRICS = {
-    metrics: {
-        is: {
-            OR: [
-                { return_1y: { not: null } },
-                { return_3y: { not: null } },
-                { return_5y: { not: null } },
-            ],
+    OR: [
+        {
+            metrics: {
+                is: {
+                    OR: [
+                        { return_1y: { not: null } },
+                        { return_3y: { not: null } },
+                        { return_5y: { not: null } },
+                    ],
+                },
+            },
         },
-    },
+        {
+            scheme_plan: {
+                is: {
+                    fund_name: { contains: "SIF", mode: "insensitive" as const },
+                },
+            },
+        },
+    ],
 };
 
 const FUND_CARD_SELECT = {
@@ -101,7 +112,9 @@ class MfCatalogueServiceClass {
         };
 
         // 1. Tag / Sub-category filter (unless 'popular' which shows all subcategories)
-        if (tag && tag !== "popular") {
+        if (tag === "sif") {
+            scheme_plan_is.fund_name = { contains: "SIF", mode: "insensitive" };
+        } else if (tag && tag !== "popular") {
             scheme_plan_is.sub_category = MF_SECTION_TITLES[tag];
         }
 
@@ -133,11 +146,11 @@ class MfCatalogueServiceClass {
                 { sip_monthly_allowed: true },
                 { sip_daily_allowed: true },
             ];
-        } else {
+        } else if (tag !== "sif") {
             // Default "both": must allow both lumpsum and monthly SIP, ensuring 100% eligibility for cart & bundles
             scheme_plan_is.lumpsum_allowed = true;
             scheme_plan_is.sip_monthly_allowed = true;
-            scheme_plan_is.sip_daily_allowed = true
+            scheme_plan_is.sip_daily_allowed = true;
         }
 
         const base_where: any = {

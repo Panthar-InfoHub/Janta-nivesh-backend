@@ -6,6 +6,9 @@ const AMFI_NAV_URLS = [
     "https://www.amfiindia.com/spages/NAVAll.txt",
     "https://portal.amfiindia.com/spages/NAVAll.txt",
 ];
+const AMFI_SIF_NAV_URL = "https://portal.amfiindia.com/spages/SIF_NAVAll.txt";
+const AMFI_HISTORY_URL = "https://portal.amfiindia.com/DownloadNAVHistoryReport_Po.aspx";
+const AMFI_MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const AMFI_HEADERS = {
     "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
     "Accept": "text/plain,text/html,application/xhtml+xml,*/*;q=0.8",
@@ -108,12 +111,58 @@ class MfApiServiceClass {
         return isNaN(parsed.getTime()) ? null : parsed;
     }
 
+    private format_amfi_query_date = (date: Date): string => {
+        const day = String(date.getUTCDate()).padStart(2, "0");
+        const mon = AMFI_MONTH_NAMES[date.getUTCMonth()];
+        const year = date.getUTCFullYear();
+        return `${day}-${mon}-${year}`;
+    }
+
+    private parse_amfi_feed = (
+        text: string,
+        by_isin: Map<string, AmfiNavPoint>,
+        by_scheme_code: Map<number, AmfiNavPoint>
+    ): number => {
+        let parsed_count = 0;
+
+        for (const line of text.split(/\r?\n/)) {
+            if (!line.includes(";")) continue;
+            const cols = line.split(";");
+            if (cols.length < 6) continue;
+
+            const raw_code = cols[0].trim();
+            if (!raw_code || raw_code.toLowerCase().startsWith("scheme")) continue;
+
+            const nav = parseFloat(cols[cols.length - 2].trim());
+            const nav_date = this.parse_amfi_date(cols[cols.length - 1]);
+            if (isNaN(nav) || nav <= 0 || !nav_date) continue;
+
+            const point: AmfiNavPoint = { nav, nav_date };
+            // SIF feeds can use non-numeric scheme codes (e.g. "SIF-..."), so only index
+            // numeric codes in by_scheme_code while always indexing ISINs in by_isin.
+            if (/^\d+$/.test(raw_code)) {
+                by_scheme_code.set(parseInt(raw_code, 10), point);
+            }
+
+            const isin1 = cols[1].trim().toUpperCase();
+            const isin2 = cols[2].trim().toUpperCase();
+            if (isin1 && isin1 !== "-") by_isin.set(isin1, point);
+            if (isin2 && isin2 !== "-") by_isin.set(isin2, point);
+            parsed_count++;
+        }
+
+        return parsed_count;
+    }
+
     /**
-     * Fetches AMFI's daily bulk NAV file (NAVAll.txt) in one HTTP call and indexes every
-     * valid scheme by both ISIN (growth + IDCW reinvestment) and AMFI scheme_code.
-     * Returns null if AMFI is unreachable so callers can fall back to mfapi.in.
+     * Fetches AMFI's daily bulk NAV feeds (NAVAll.txt + SIF_NAVAll.txt) and indexes every
+     * valid scheme by both ISIN (growth + IDCW reinvestment) and numeric AMFI scheme_code.
+     * Returns null only if both feeds fail so callers can fall back to mfapi.in.
      */
     get_amfi_nav_map = async (): Promise<AmfiNavMap | null> => {
+        const by_isin = new Map<string, AmfiNavPoint>();
+        const by_scheme_code = new Map<number, AmfiNavPoint>();
+        let loaded_any = false;
         let lastError: any = null;
 
         for (const url of AMFI_NAV_URLS) {
@@ -126,32 +175,12 @@ class MfApiServiceClass {
                 });
 
                 const text = typeof response.data === "string" ? response.data : "";
-                const by_isin = new Map<string, AmfiNavPoint>();
-                const by_scheme_code = new Map<number, AmfiNavPoint>();
-
-                for (const line of text.split(/\r?\n/)) {
-                    if (!line.includes(";")) continue;
-                    const cols = line.split(";");
-                    if (cols.length < 6) continue;
-
-                    const scheme_code = parseInt(cols[0].trim(), 10);
-                    if (isNaN(scheme_code)) continue; // skips header row "Scheme Code;..."
-
-                    const nav = parseFloat(cols[cols.length - 2].trim());
-                    const nav_date = this.parse_amfi_date(cols[cols.length - 1]);
-                    if (isNaN(nav) || nav <= 0 || !nav_date) continue;
-
-                    const point: AmfiNavPoint = { nav, nav_date };
-                    by_scheme_code.set(scheme_code, point);
-
-                    const isin1 = cols[1].trim().toUpperCase();
-                    const isin2 = cols[2].trim().toUpperCase();
-                    if (isin1 && isin1 !== "-") by_isin.set(isin1, point);
-                    if (isin2 && isin2 !== "-") by_isin.set(isin2, point);
+                const count = this.parse_amfi_feed(text, by_isin, by_scheme_code);
+                if (count > 0) {
+                    loaded_any = true;
+                    logger.info(`AMFI NAVAll.txt parsed: ${count} rows (${by_isin.size} ISINs)`, { url });
+                    break;
                 }
-
-                logger.info(`AMFI NAVAll.txt parsed: ${by_scheme_code.size} schemes, ${by_isin.size} ISINs`, { url });
-                return { by_isin, by_scheme_code };
             } catch (error: any) {
                 lastError = error;
                 logger.warn("AMFI NAVAll.txt attempt failed", {
@@ -162,8 +191,126 @@ class MfApiServiceClass {
             }
         }
 
-        logger.error("AMFI NAVAll.txt fetch failed, falling back to mfapi.in", lastError?.message ?? lastError);
-        return null;
+        // Also merge SIF (Specialised Investment Fund) daily NAVs from AMFI's dedicated feed
+        try {
+            logger.info("Fetching AMFI SIF_NAVAll.txt bulk feed", { url: AMFI_SIF_NAV_URL });
+            const sifResponse = await axios.get<string>(AMFI_SIF_NAV_URL, {
+                timeout: 30000,
+                responseType: "text",
+                headers: AMFI_HEADERS,
+            });
+            const sifText = typeof sifResponse.data === "string" ? sifResponse.data : "";
+            const sifCount = this.parse_amfi_feed(sifText, by_isin, by_scheme_code);
+            if (sifCount > 0) {
+                loaded_any = true;
+                logger.info(`AMFI SIF_NAVAll.txt parsed: ${sifCount} rows (total ISINs: ${by_isin.size})`);
+            }
+        } catch (error: any) {
+            lastError = lastError ?? error;
+            logger.warn("AMFI SIF_NAVAll.txt fetch failed (continuing without SIF feed)", {
+                status: error?.response?.status,
+                message: error?.message,
+            });
+        }
+
+        if (!loaded_any) {
+            logger.error("AMFI NAVAll.txt fetch failed, falling back to mfapi.in", lastError?.message ?? lastError);
+            return null;
+        }
+
+        return { by_isin, by_scheme_code };
+    }
+
+    /**
+     * Fetches historical NAV points from AMFI's DownloadNAVHistoryReport_Po.aspx for a set of
+     * ISINs (used for SIF funds or any scheme missing from mfapi.in). Walks backwards in 90-day
+     * chunks up to `lookback_years`, stopping early once an older chunk yields no matches after
+     * data was already seen.
+     */
+    get_amfi_history_by_isins = async (
+        target_isins: Set<string>,
+        lookback_years = 5
+    ): Promise<Map<string, AmfiNavPoint[]>> => {
+        const result = new Map<string, AmfiNavPoint[]>();
+        if (target_isins.size === 0) return result;
+
+        const CHUNK_DAYS = 90;
+        const max_chunks = Math.ceil((lookback_years * 365) / CHUNK_DAYS);
+        const end = new Date();
+        let saw_any_match = false;
+        let consecutive_empty = 0;
+
+        for (let i = 0; i < max_chunks; i++) {
+            const chunk_end = new Date(end.getTime() - i * CHUNK_DAYS * 86400_000);
+            const chunk_start = new Date(chunk_end.getTime() - (CHUNK_DAYS - 1) * 86400_000);
+            const frmdt = this.format_amfi_query_date(chunk_start);
+            const todt = this.format_amfi_query_date(chunk_end);
+
+            try {
+                const response = await axios.get<string>(AMFI_HISTORY_URL, {
+                    params: { tp: 1, frmdt, todt },
+                    timeout: 45000,
+                    responseType: "text",
+                    headers: AMFI_HEADERS,
+                });
+
+                const text = typeof response.data === "string" ? response.data : "";
+                let chunk_matches = 0;
+
+                for (const line of text.split(/\r?\n/)) {
+                    if (!line.includes(";")) continue;
+                    const cols = line.split(";");
+                    if (cols.length < 6) continue;
+                    if (cols[0].trim().toLowerCase().startsWith("scheme")) continue;
+
+                    // DownloadNAVHistoryReport_Po.aspx has 8 cols:
+                    // Code;Name;ISIN1;ISIN2;NAV;Repurchase;Sale;Date
+                    // Standard NAVAll format has 6 cols:
+                    // Code;ISIN1;ISIN2;Name;NAV;Date
+                    const is_8col = cols.length >= 8;
+                    const isin1 = (is_8col ? cols[2] : cols[1]).trim().toUpperCase();
+                    const isin2 = (is_8col ? cols[3] : cols[2]).trim().toUpperCase();
+                    const matched_isin = target_isins.has(isin1)
+                        ? isin1
+                        : target_isins.has(isin2)
+                            ? isin2
+                            : null;
+                    if (!matched_isin) continue;
+
+                    const nav = parseFloat(cols[4].trim());
+                    const nav_date = this.parse_amfi_date(cols[cols.length - 1]);
+                    if (isNaN(nav) || nav <= 0 || !nav_date) continue;
+
+                    let arr = result.get(matched_isin);
+                    if (!arr) {
+                        arr = [];
+                        result.set(matched_isin, arr);
+                    }
+                    arr.push({ nav, nav_date });
+                    chunk_matches++;
+                }
+
+                if (chunk_matches > 0) {
+                    saw_any_match = true;
+                    consecutive_empty = 0;
+                } else {
+                    consecutive_empty++;
+                    if (saw_any_match || consecutive_empty >= 2) {
+                        break;
+                    }
+                }
+            } catch (error: any) {
+                logger.warn("AMFI history chunk fetch failed", {
+                    frmdt,
+                    todt,
+                    status: error?.response?.status,
+                    message: error?.message,
+                });
+                break;
+            }
+        }
+
+        return result;
     }
 
     /** Latest NAV point for one scheme (with backoff retry on 429/5xx). Returns null on failure. */

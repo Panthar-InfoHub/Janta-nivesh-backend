@@ -2,17 +2,14 @@ import { NextFunction, Request, Response } from "express";
 import { user_patch_schema, verify_mpin_schema } from "../lib/zod-schemas/user.schema.js";
 import AppError from "../middleware/error.middleware.js";
 import logger from "../middleware/logger.js";
-import { user_service } from "../services/user.service.js";
-import { Prisma, UserGoals } from "../prisma/generated/prisma/client.js";
 import { MfTransactionState } from "../prisma/generated/prisma/enums.js";
-import { user_goal_controller } from "./user.goal.controller.js";
-import { redis } from "../lib/redis.js";
 import { db } from "../server.js";
-import { mf_cart_service } from "../services/mf-cart.service.js";
-import { user_onboarding_service } from "../services/kyc/user.onboarding.service.js";
-import { fire_report_service } from "../services/fire.report.service.js";
-import { user_goal_service } from "../services/onboarding/user.goal.service.js";
 import { decentro_service } from "../services/decentro.service.js";
+import { fire_report_service } from "../services/fire.report.service.js";
+import { user_onboarding_service } from "../services/kyc/user.onboarding.service.js";
+import { mf_cart_service } from "../services/mf-cart.service.js";
+import { user_goal_service } from "../services/onboarding/user.goal.service.js";
+import { user_service } from "../services/user.service.js";
 class UserFinanceControllerClass {
 
 
@@ -749,9 +746,11 @@ class UserFinanceControllerClass {
                 select: {
                     id: true,
                     phone_no: true,
+                    full_name: true,
                     kyc_profile: {
                         select: {
                             id: true,
+                            full_name: true,
                             pre_verification_response: true,
                         },
                     },
@@ -765,7 +764,7 @@ class UserFinanceControllerClass {
                 throw new AppError("User mobile number not found", 400, "PHONE_NUMBER_NOT_FOUND");
             }
 
-            const address_data = await decentro_service.get_address(user.phone_no);
+            const address_data = await decentro_service.get_address(user.phone_no, user.kyc_profile?.full_name || user.full_name);
 
             res.status(200).json({
                 code: 200,

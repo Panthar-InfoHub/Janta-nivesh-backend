@@ -1,7 +1,6 @@
 import axios from "axios";
-import logger from "../middleware/logger.js";
 import AppError from "../middleware/error.middleware.js";
-import cuid from "cuid";
+import logger from "../middleware/logger.js";
 
 // Central Server configuration with fallback
 const DECENTRO_CENTRAL_SERVER_URL =
@@ -15,7 +14,7 @@ class DecentroServiceClass {
      * Fetch user address details from Decentro central server proxy
      * @param phone_number - Mobile number of the user (e.g. 10 digits)
      */
-    get_address = async (phone_number: string) => {
+    get_address = async (phone_number: string, full_name: string) => {
         if (!phone_number) {
             throw new AppError("Phone number is required", 400, "PHONE_NUMBER_REQUIRED");
         }
@@ -34,6 +33,7 @@ class DecentroServiceClass {
             consent: true,
             purpose: "To fetch users address details",
             mobile: clean_phone,
+            name: full_name
         };
 
         logger.info("Calling Decentro central server to fetch address", {
