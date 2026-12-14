@@ -119,8 +119,8 @@ export const env = {
     REDIS_TYPE: process.env.REDIS_TYPE!,
 
     // Database Encryption Config
-    DB_ENCRYPTION_KEY: process.env.DB_ENCRYPTION_KEY || "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-    BLIND_INDEX_KEY: process.env.BLIND_INDEX_KEY || "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+    DB_ENCRYPTION_KEY: process.env.DB_ENCRYPTION_KEY!,
+    BLIND_INDEX_KEY: process.env.BLIND_INDEX_KEY!,
 
     // App Branding
     APP_NAME: process.env.APP_NAME || "Janta Nivesh",

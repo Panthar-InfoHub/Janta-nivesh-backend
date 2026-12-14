@@ -4,6 +4,7 @@ import logger from "../../middleware/logger.js";
 import AppError from "../../middleware/error.middleware.js";
 import { redis, redis_buffer_client } from "../../lib/redis.js";
 import { compress_json, decompressAndFilter } from "../../lib/utils.js";
+import { SIF_ISINS } from "../../lib/constants/sif.js";
 
 export {
     MF_SECTION_TAGS,
@@ -34,6 +35,7 @@ export type GetFundsOptions = {
     investment_mode?: InvestmentMode;
     page: number;
     limit: number;
+    is_velvet?: boolean;
 };
 
 // Flexible metrics: fund has at least 1Y, 3Y, or 5Y return track record, OR is an SIF fund
@@ -57,6 +59,9 @@ const FLEXIBLE_METRICS = {
                     fund_name: { contains: "SIF", mode: "insensitive" as const },
                 },
             },
+        },
+        {
+            isin: { in: SIF_ISINS },
         },
     ],
 };
@@ -103,6 +108,7 @@ class MfCatalogueServiceClass {
         investment_mode = "both",
         page,
         limit,
+        is_velvet = false
     }: GetFundsOptions) => {
         // Base scheme_plan conditions: active regular growth
         const scheme_plan_is: Record<string, any> = {
@@ -113,7 +119,9 @@ class MfCatalogueServiceClass {
 
         // 1. Tag / Sub-category filter (unless 'popular' which shows all subcategories)
         if (tag === "sif") {
-            scheme_plan_is.fund_name = { contains: "SIF", mode: "insensitive" };
+            if (!is_velvet) {
+                scheme_plan_is.fund_name = { contains: "SIF", mode: "insensitive" };
+            }
         } else if (tag && tag !== "popular") {
             scheme_plan_is.sub_category = MF_SECTION_TITLES[tag];
         }
@@ -146,7 +154,7 @@ class MfCatalogueServiceClass {
                 { sip_monthly_allowed: true },
                 { sip_daily_allowed: true },
             ];
-        } else if (tag !== "sif") {
+        } else if (tag !== "sif" && !is_velvet) {
             // Default "both": must allow both lumpsum and monthly SIP, ensuring 100% eligibility for cart & bundles
             scheme_plan_is.lumpsum_allowed = true;
             scheme_plan_is.sip_monthly_allowed = true;
@@ -155,6 +163,7 @@ class MfCatalogueServiceClass {
 
         const base_where: any = {
             ...FLEXIBLE_METRICS,
+            ...(is_velvet ? { isin: { in: SIF_ISINS } } : { isin: { notIn: SIF_ISINS } }),
             scheme_plan: {
                 is: scheme_plan_is,
             },

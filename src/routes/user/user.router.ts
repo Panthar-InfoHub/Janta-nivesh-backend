@@ -3,6 +3,7 @@ import multer from "multer";
 import { mf_transaction_controller } from "../../controller/mf-transaction.controller.js";
 import { notification_controller } from "../../controller/notification.controller.js";
 import { user_controller } from "../../controller/user.controller.js";
+import { admin_require } from "../../middleware/admin.middleware.js";
 import { login_require } from "../../middleware/session.middleware.js";
 
 export const user_router = Router();
@@ -21,7 +22,7 @@ const upload = multer({
 });
 
 user_router.get("/", login_require, user_controller.get_user)
-user_router.get("/all", user_controller.get_all_user)
+user_router.get("/all", admin_require, user_controller.get_all_user)
 user_router.get("/portfolio", login_require, user_controller.get_user_portfolio)
 user_router.get("/user-sif-portfolio", login_require, user_controller.get_user_sif_portfolio)
 

@@ -17,7 +17,7 @@ type BatchPurchasePlanItem = {
     folio_number?: string;
     purpose?: string;
     systematic: true;
-    generate_first_installment_now: true;
+    generate_first_installment_now: boolean;
     auto_generate_installments: true;
     number_of_installments: number;
     payment_method: "mandate";
@@ -69,7 +69,7 @@ class FintechPrimitiveMfPurchasePlanServiceClass {
             purpose: input.purpose,
             number_of_installments: installments,
             systematic: true,
-            generate_first_installment_now: true,
+            generate_first_installment_now: input.generate_first_installment_now ?? true,
             payment_method: "mandate",
             payment_source: mandate_id,
             auto_generate_installments: true,

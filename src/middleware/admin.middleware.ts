@@ -1,7 +1,21 @@
+import crypto from "crypto";
 import { NextFunction, Request, Response } from "express";
 import AppError from "./error.middleware.js";
 import logger from "./logger.js";
 import { env } from "../lib/config-env.js";
+
+/** Constant-time string secret comparison that fails closed if expected is unset. */
+export function safe_secret_equals(provided: unknown, expected: string | undefined): boolean {
+    if (!expected || typeof provided !== "string" || provided.length === 0) {
+        return false;
+    }
+    const provided_buf = Buffer.from(provided, "utf8");
+    const expected_buf = Buffer.from(expected, "utf8");
+    if (provided_buf.length !== expected_buf.length) {
+        return false;
+    }
+    return crypto.timingSafeEqual(provided_buf, expected_buf);
+}
 
 /**
  * Guards every admin route: requires x-admin-secret to match ADMIN_API_SECRET.
@@ -22,7 +36,7 @@ export const admin_require = (req: Request, _res: Response, next: NextFunction) 
         throw new AppError("Not found", 404, "NOT_FOUND");
     }
 
-    if (req.header("x-admin-secret") !== env.ADMIN_API_SECRET) {
+    if (!safe_secret_equals(req.header("x-admin-secret"), env.ADMIN_API_SECRET)) {
         logger.warn("Admin route hit with a bad or missing x-admin-secret", {
             ip: req.ip,
             path: req.originalUrl,
