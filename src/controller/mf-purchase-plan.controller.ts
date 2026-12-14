@@ -15,7 +15,7 @@ import { notification_type } from "../lib/types.js";
 import { fintech_primitive_mf_purchase_service } from "../services/fintech-primitive/mf_purchase.service.js";
 import { fintech_primitive_payment_service } from "../services/fintech-primitive/payment.service.js";
 import { user_bank_details_service } from "../services/user-bank-details.service.js";
-import { SIF_ISINS } from "../lib/constants/sif.js";
+import { SIF_ISINS, SIF_ISIN_SET } from "../lib/constants/sif.js";
 
 class MfPurchasePlanControllerClass {
 
@@ -63,9 +63,16 @@ class MfPurchasePlanControllerClass {
             }
 
             const { mf_product_id, mandate_id, ...rest } = input;
-            const resolved_input: ResolvedMfPurchasePlanInput = { ...rest, scheme: product.isin };
+            const generate_first_installment_now = SIF_ISIN_SET.has(product.isin)
+                ? false
+                : (input.generate_first_installment_now ?? true);
+            const resolved_input: ResolvedMfPurchasePlanInput = {
+                ...rest,
+                scheme: product.isin,
+                generate_first_installment_now,
+            };
 
-            logger.info("Creating MF purchase plan", { user_id, scheme: product.isin, amount: input.amount, frequency: input.frequency, mandate_id: mandate.mandate_id });
+            logger.info("Creating MF purchase plan", { user_id, scheme: product.isin, amount: input.amount, frequency: input.frequency, mandate_id: mandate.mandate_id, generate_first_installment_now });
 
             const min_installments = await mf_threshold_validation_service.get_sip_min_installments(
                 product.isin, input.frequency
@@ -87,7 +94,14 @@ class MfPurchasePlanControllerClass {
                 throw new AppError("Failed to create MF purchase plan", 502, "MF_PURCHASE_PLAN_CREATE_FAILED");
             }
 
-            await mf_transaction_plan_service.upsert_from_fp(user_id, "PURCHASE", plan, true);
+            await mf_transaction_plan_service.upsert_from_fp(
+                user_id,
+                "PURCHASE",
+                plan,
+                true,
+                undefined,
+                generate_first_installment_now
+            );
 
             res.status(200).json({
                 success: true,
@@ -308,7 +322,7 @@ class MfPurchasePlanControllerClass {
             let order: any = null;
             let payment: any = null;
 
-            if (updated.generate_first_installment_now || (updated.plan_type === "PURCHASE" && updated.systematic)) {
+            if (updated.generate_first_installment_now) {
                 try {
                     const resolved = await this.resolve_first_installment_payment(
                         user_id,
@@ -356,6 +370,18 @@ class MfPurchasePlanControllerClass {
             const plan = await mf_transaction_plan_service.get_by_fp_id(user_id, fp_purchase_plan_id);
             if (!plan) {
                 throw new AppError("Purchase plan not found", 404, "MF_PURCHASE_PLAN_NOT_FOUND");
+            }
+
+            if (!plan.generate_first_installment_now) {
+                res.status(200).json({
+                    success: true,
+                    message: "First installment is not enabled for this purchase plan",
+                    data: {
+                        order: null,
+                        payment: null,
+                    },
+                });
+                return;
             }
 
             const { order, payment } = await this.resolve_first_installment_payment(

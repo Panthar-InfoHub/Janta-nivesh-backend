@@ -2,6 +2,7 @@ import { db } from "../server.js";
 import logger from "../middleware/logger.js";
 import AppError from "../middleware/error.middleware.js";
 import { MfTransactionState } from "../prisma/generated/prisma/enums.js";
+import { SIF_ISIN_SET } from "../lib/constants/sif.js";
 
 export type MfPlanType = "PURCHASE" | "REDEMPTION" | "SWITCH";
 
@@ -190,7 +191,14 @@ class MfTransactionPlanServiceClass {
      * `systematic` is an explicit argument, NOT read off the payload: the one-shot order endpoints
      * never send that field, so inferring it would silently persist every lumpsum order as a plan.
      */
-    upsert_from_fp = async (user_id: string, plan_type: MfPlanType, plan: any, systematic: boolean, cancellation_code?: string) => {
+    upsert_from_fp = async (
+        user_id: string,
+        plan_type: MfPlanType,
+        plan: any,
+        systematic: boolean,
+        cancellation_code?: string,
+        generate_first_installment_now?: boolean,
+    ) => {
         const state = to_mf_transaction_state(plan?.state);
         logger.debug("Persisting mf transaction plan", { user_id, plan_type, systematic, fp_id: plan?.id, state });
 
@@ -205,7 +213,16 @@ class MfTransactionPlanServiceClass {
             });
         }
 
-        const data = {
+        const explicit_first_installment =
+            generate_first_installment_now !== undefined
+                ? generate_first_installment_now   // 1. Caller explicitly passed true/false (e.g. create_purchase_plan)
+                : plan.generate_first_installment_now !== undefined
+                    ? Boolean(plan.generate_first_installment_now) // 2. FP payload included it (currently FP omits it)
+                    : SIF_ISIN_SET.has(plan.scheme) // 3. SIF fund -> always false
+                        ? false
+                        : undefined; // 4. Unknown -> keep nullable so frontend can prompt (e.g. for fresh lumpsum purchases)
+
+        const base_data = {
             user_id,
             plan_type,
             fp_id: plan.id,
@@ -232,7 +249,6 @@ class MfTransactionPlanServiceClass {
 
             state,
             auto_generate_installments: plan.auto_generate_installments ?? true,
-            generate_first_installment_now: plan.generate_first_installment_now ?? (plan_type === "PURCHASE" && systematic),
 
             payment_method: plan.payment_method ?? null,
             payment_source: plan.payment_source ?? null,
@@ -275,8 +291,18 @@ class MfTransactionPlanServiceClass {
 
         return await db.mfTransactionPlan.upsert({
             where: { fp_id: plan.id },
-            create: data,
-            update: data,
+            create: {
+                ...base_data,
+                generate_first_installment_now: explicit_first_installment ?? (plan_type === "PURCHASE" && systematic),
+            },
+            update: {
+                ...base_data,
+                // FP's PATCH/GET plan payloads omit generate_first_installment_now, so avoid
+                // overwriting the creation-time flag unless explicitly resolved above.
+                ...(explicit_first_installment !== undefined
+                    ? { generate_first_installment_now: explicit_first_installment }
+                    : {}),
+            },
         });
     }
 

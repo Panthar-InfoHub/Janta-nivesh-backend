@@ -1,6 +1,7 @@
 import axios from "axios";
 import { NextFunction, Request, Response } from "express";
 import { env } from "../lib/config-env.js";
+import { safe_secret_equals } from "../middleware/admin.middleware.js";
 import AppError from "../middleware/error.middleware.js";
 import logger from "../middleware/logger.js";
 import { job_service } from "../services/job.service.js";
@@ -22,6 +23,17 @@ function parse_created_since(req: Request): Date | undefined {
 }
 
 class JobControllerClass {
+
+    private assert_scheduler_token(req: Request, job_name: string, accept_admin_header = false): void {
+        const scheduler_token = accept_admin_header
+            ? (req.headers["x-scheduler-token"] || req.headers["x-admin-token"])
+            : req.headers["x-scheduler-token"];
+
+        if (!safe_secret_equals(scheduler_token, process.env.SCHEDULER_SECRET)) {
+            logger.warn(`Unauthorized attempt to access ${job_name}`, { ip: req.ip });
+            throw new AppError("Unauthorized: Invalid or missing scheduler token", 401, "Unauthorized");
+        }
+    }
 
     get_blostem_token = async () => {
         try {
@@ -84,16 +96,7 @@ class JobControllerClass {
      */
     mf_nav_history_job = async (req: Request, res: Response, next: NextFunction) => {
         try {
-            const scheduler_token = req.headers["x-scheduler-token"];
-
-            logger.debug(`Scheduler token ${scheduler_token}`);
-            const secret = process.env.SCHEDULER_SECRET || "default_secret";
-
-            logger.debug(`Secret token ${secret}`);
-            if (scheduler_token !== secret) {
-                logger.warn(`[SECURITY] Unauthorized attempt to access mf nav history job with token: ${scheduler_token}`);
-                throw new AppError("Unauthorized: Invalid or missing scheduler token", 401, "Unauthorized");
-            }
+            this.assert_scheduler_token(req, "mf nav history job");
 
             logger.info("Running MF NAV history backfill job...");
 
@@ -115,13 +118,7 @@ class JobControllerClass {
 
     monthly_user_snapshot_job = async (req: Request, res: Response, next: NextFunction) => {
         try {
-            const scheduler_token = req.headers["x-scheduler-token"];
-            const secret = process.env.SCHEDULER_SECRET || "default_secret";
-
-            if (scheduler_token !== secret) {
-                console.warn(`[SECURITY] Unauthorized attempt to access monthly user snapshot job with token: ${scheduler_token}`);
-                throw new AppError("Unauthorized: Invalid or missing scheduler token", 401, "Unauthorized");
-            }
+            this.assert_scheduler_token(req, "monthly user snapshot job");
 
             logger.info("Running monthly user snapshot job...");
 
@@ -167,13 +164,7 @@ class JobControllerClass {
      */
     mf_scheme_code_sync_job = async (req: Request, res: Response, next: NextFunction) => {
         try {
-            const scheduler_token = req.headers["x-scheduler-token"];
-            const secret = process.env.SCHEDULER_SECRET;
-
-            if (scheduler_token !== secret) {
-                console.warn(`[SECURITY] Unauthorized attempt to access mf scheme code sync job with token: ${scheduler_token}`);
-                throw new AppError("Unauthorized: Invalid or missing scheduler token", 401, "Unauthorized");
-            }
+            this.assert_scheduler_token(req, "mf scheme code sync job");
 
             logger.info("Running MF scheme code sync job...");
 
@@ -229,13 +220,7 @@ class JobControllerClass {
 
     mf_metrics_calc_job = async (req: Request, res: Response, next: NextFunction) => {
         try {
-            const scheduler_token = req.headers["x-scheduler-token"];
-            const secret = process.env.SCHEDULER_SECRET || "default_secret";
-
-            if (scheduler_token !== secret) {
-                console.warn(`[SECURITY] Unauthorized attempt to access mf metrics calc job with token: ${scheduler_token}`);
-                throw new AppError("Unauthorized: Invalid or missing scheduler token", 401, "Unauthorized");
-            }
+            this.assert_scheduler_token(req, "mf metrics calc job");
 
             logger.info("Running MF metrics calculation job...");
             const created_since = parse_created_since(req);
@@ -258,18 +243,7 @@ class JobControllerClass {
         next: NextFunction
     ) => {
         try {
-            const scheduler_token = req.headers["x-scheduler-token"];
-            const secret = process.env.SCHEDULER_SECRET || "default_secret";
-            if (scheduler_token !== secret) {
-                console.warn(
-                    `[SECURITY] Unauthorized attempt to access MF scheme-plan sync job with token: ${scheduler_token}`
-                );
-                throw new AppError(
-                    "Unauthorized: Invalid or missing scheduler token",
-                    401,
-                    "Unauthorized"
-                );
-            }
+            this.assert_scheduler_token(req, "MF scheme-plan sync job");
             logger.info("Running MF scheme-plan sync job...");
             const data = await job_service.mf_scheme_plan_sync_job();
             res.status(200).json({
@@ -293,18 +267,7 @@ class JobControllerClass {
         next: NextFunction
     ) => {
         try {
-            const scheduler_token = req.headers["x-scheduler-token"];
-            const secret = process.env.SCHEDULER_SECRET || "default_secret";
-            if (scheduler_token !== secret) {
-                console.warn(
-                    `[SECURITY] Unauthorized attempt to access MF v1 scheme sync job with token: ${scheduler_token}`
-                );
-                throw new AppError(
-                    "Unauthorized: Invalid or missing scheduler token",
-                    401,
-                    "Unauthorized"
-                );
-            }
+            this.assert_scheduler_token(req, "MF v1 scheme sync job");
             logger.info("Running MF v1 fund-scheme sync job...");
             const data = await job_service.mf_scheme_v1_sync_job();
             res.status(200).json({
@@ -329,18 +292,7 @@ class JobControllerClass {
         next: NextFunction
     ) => {
         try {
-            const scheduler_token = req.headers["x-scheduler-token"];
-            const secret = process.env.SCHEDULER_SECRET || "default_secret";
-            if (scheduler_token !== secret) {
-                console.warn(
-                    `[SECURITY] Unauthorized attempt to access MF logo sync job with token: ${scheduler_token}`
-                );
-                throw new AppError(
-                    "Unauthorized: Invalid or missing scheduler token",
-                    401,
-                    "Unauthorized"
-                );
-            }
+            this.assert_scheduler_token(req, "MF logo sync job");
             logger.info("Running MF logo sync job...");
             const created_since = parse_created_since(req);
             const data = await job_service.mf_logo_sync_job(created_since);
@@ -365,18 +317,7 @@ class JobControllerClass {
         next: NextFunction
     ) => {
         try {
-            const scheduler_token = req.headers["x-scheduler-token"];
-            const secret = process.env.SCHEDULER_SECRET || "default_secret";
-            if (scheduler_token !== secret) {
-                console.warn(
-                    `[SECURITY] Unauthorized attempt to access MF holdings sync job with token: ${scheduler_token}`
-                );
-                throw new AppError(
-                    "Unauthorized: Invalid or missing scheduler token",
-                    401,
-                    "Unauthorized"
-                );
-            }
+            this.assert_scheduler_token(req, "MF holdings sync job");
             logger.info("Running MF holdings sync job...");
             const data = await job_service.mf_holding_sync_job();
             res.status(200).json({
@@ -498,13 +439,7 @@ class JobControllerClass {
 
     kyc_verification_poll_job = async (req: Request, res: Response, next: NextFunction) => {
         try {
-            const scheduler_token = req.headers["x-scheduler-token"];
-            const secret = process.env.SCHEDULER_SECRET || "default_secret";
-
-            if (scheduler_token !== secret) {
-                logger.warn(`[SECURITY] Unauthorized attempt to access kyc verification poll job with token: ${scheduler_token}`);
-                throw new AppError("Unauthorized: Invalid or missing scheduler token", 401, "Unauthorized");
-            }
+            this.assert_scheduler_token(req, "kyc verification poll job");
 
             logger.info("KYC verification batch poll job initiated via scheduler...");
             const data = await job_service.kyc_verification_poll_job();
@@ -524,19 +459,7 @@ class JobControllerClass {
 
     mf_transactions_sync_job = async (req: Request, res: Response, next: NextFunction) => {
         try {
-            const scheduler_token = req.headers["x-scheduler-token"] || req.headers["x-admin-token"];
-            const secret = process.env.SCHEDULER_SECRET || "default_secret";
-
-            if (scheduler_token !== secret) {
-                logger.warn(
-                    `[SECURITY] Unauthorized attempt to access MF transactions sync job with token: ${scheduler_token}`
-                );
-                throw new AppError(
-                    "Unauthorized: Invalid or missing scheduler token",
-                    401,
-                    "Unauthorized"
-                );
-            }
+            this.assert_scheduler_token(req, "MF transactions sync job", true);
 
             logger.info("MF transactions sync job initiated via controller...");
 
@@ -577,19 +500,7 @@ class JobControllerClass {
      */
     mf_active_plans_sync_job = async (req: Request, res: Response, next: NextFunction) => {
         try {
-            const scheduler_token = req.headers["x-scheduler-token"] || req.headers["x-admin-token"];
-            const secret = process.env.SCHEDULER_SECRET || "default_secret";
-
-            if (scheduler_token !== secret) {
-                logger.warn(
-                    `[SECURITY] Unauthorized attempt to access MF active plans sync job with token: ${scheduler_token}`
-                );
-                throw new AppError(
-                    "Unauthorized: Invalid or missing scheduler token",
-                    401,
-                    "Unauthorized"
-                );
-            }
+            this.assert_scheduler_token(req, "MF active plans sync job", true);
 
             logger.info("MF active plans sync job initiated via controller...");
 

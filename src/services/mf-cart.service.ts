@@ -19,6 +19,7 @@ import type {
 } from "../lib/zod-schemas/mf-cart.schema.js";
 import { user_service } from "./user.service.js";
 import logger from "../middleware/logger.js";
+import { SIF_ISIN_SET } from "../lib/constants/sif.js";
 
 class MfCartServiceClass {
 
@@ -829,7 +830,7 @@ class MfCartServiceClass {
                 amount,
                 installment_day,
                 systematic: true as const,
-                generate_first_installment_now: true as const,
+                generate_first_installment_now: !SIF_ISIN_SET.has(scheme),
                 auto_generate_installments: true as const,
                 number_of_installments,
                 payment_method: "mandate" as const,
@@ -876,6 +877,8 @@ class MfCartServiceClass {
                     "PURCHASE",
                     plan,
                     true,
+                    undefined,
+                    !SIF_ISIN_SET.has(plan.scheme),
                 );
 
             saved_plans.push(saved);
@@ -1065,7 +1068,7 @@ class MfCartServiceClass {
         const first_installment_orders: any[] = [];
 
         for (const plan of confirmed_plans) {
-            if (plan.generate_first_installment_now || (plan.plan_type === "PURCHASE" && plan.systematic)) {
+            if (plan.generate_first_installment_now) {
                 try {
                     let order_items: any[] = [];
                     for (let attempt = 0; attempt < 3; attempt++) {

@@ -2,6 +2,7 @@ import { NextFunction, Request, Response } from "express";
 import logger from "../middleware/logger.js";
 import AppError from "../middleware/error.middleware.js";
 import { bundle_service } from "../services/bundle.services.js";
+import { safe_secret_equals } from "../middleware/admin.middleware.js";
 import { create_bundle_zod_schema, update_bundle_zod_schema } from "../lib/zod-schemas/bundle.schema.js";
 import {
     mf_catalogue_service,
@@ -11,20 +12,24 @@ import {
 
 class BundleControllerClass {
 
+    private has_valid_admin_token(req: Request): boolean {
+        return safe_secret_equals(req.headers["x-admin-token"], process.env.SCHEDULER_SECRET);
+    }
+
+    private assert_admin_token(req: Request, action: string): void {
+        if (!this.has_valid_admin_token(req)) {
+            logger.warn(`[SECURITY] Unauthorized attempt to ${action}`, { ip: req.ip });
+            throw new AppError(
+                "Unauthorized: Invalid or missing admin token",
+                401,
+                "Unauthorized"
+            );
+        }
+    }
+
     create_bundle = async (req: Request, res: Response, next: NextFunction) => {
         try {
-            const scheduler_token = req.headers["x-admin-token"];
-            const secret = process.env.SCHEDULER_SECRET || "default_secret";
-            if (scheduler_token !== secret) {
-                logger.warn(
-                    `[SECURITY] Unauthorized attempt to access create bundle job with token: ${scheduler_token}`
-                );
-                throw new AppError(
-                    "Unauthorized: Invalid or missing admin token",
-                    401,
-                    "Unauthorized"
-                );
-            }
+            this.assert_admin_token(req, "access create bundle");
 
             logger.info("Creating a new bundle");
             const data = create_bundle_zod_schema.parse(req.body);
@@ -50,8 +55,8 @@ class BundleControllerClass {
             const limit = parseInt(req.query.limit as string) || 20;
 
             const admin_token = req.headers["x-admin-token"];
-            const is_admin = admin_token && admin_token === (process.env.SCHEDULER_SECRET || "default_secret");
-            const show_all = req.query.all === "true" && is_admin;
+            const is_admin = this.has_valid_admin_token(req);
+            const show_all = Boolean(admin_token) && req.query.all === "true" && is_admin;
             const published_only = !show_all;
 
             logger.info(`Fetching bundles - Page: ${page}, Limit: ${limit}, PublishedOnly: ${published_only}`);
@@ -204,18 +209,7 @@ class BundleControllerClass {
 
     update_bundle = async (req: Request, res: Response, next: NextFunction) => {
         try {
-            const scheduler_token = req.headers["x-admin-token"];
-            const secret = process.env.SCHEDULER_SECRET || "default_secret";
-            if (scheduler_token !== secret) {
-                logger.warn(
-                    `[SECURITY] Unauthorized attempt to access update bundle job with token: ${scheduler_token}`
-                );
-                throw new AppError(
-                    "Unauthorized: Invalid or missing admin token",
-                    401,
-                    "Unauthorized"
-                );
-            }
+            this.assert_admin_token(req, "access update bundle");
 
             const id = req.params.id as string;
             logger.info(`Updating bundle: ${id}`);
@@ -238,11 +232,7 @@ class BundleControllerClass {
 
     toggle_publish = async (req: Request, res: Response, next: NextFunction) => {
         try {
-            const scheduler_token = req.headers["x-admin-token"];
-            const secret = process.env.SCHEDULER_SECRET || "default_secret";
-            if (scheduler_token !== secret) {
-                throw new AppError("Unauthorized: Invalid or missing admin token", 401, "Unauthorized");
-            }
+            this.assert_admin_token(req, "toggle bundle publish");
 
             const id = req.params.id as string;
             const { is_published } = req.body;
@@ -267,6 +257,7 @@ class BundleControllerClass {
 
     delete_bundle = async (req: Request, res: Response, next: NextFunction) => {
         try {
+            this.assert_admin_token(req, "delete bundle");
             const id = req.params.id as string;
             logger.info(`Deleting bundle by id: ${id}`);
 
