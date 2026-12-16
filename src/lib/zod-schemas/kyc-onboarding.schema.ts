@@ -79,7 +79,7 @@ export const profile_stage_schema = z.object({
     full_name: z.string().min(1),
     dob: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "dob must be YYYY-MM-DD"),
     gender: z.enum(["male", "female", "transgender"]),
-    address: z.string().min(1),
+    address: z.string().trim().min(1).max(360, "Address cannot exceed 360 characters"),
     pincode: z.string().min(1),
     city: z.string().min(1),
     marital_status: z.enum(["married", "unmarried", "others"]), //married, unmarried and others
