@@ -3,7 +3,7 @@ import { profile_stage_schema } from "../../lib/zod-schemas/kyc-onboarding.schem
 import AppError from "../../middleware/error.middleware.js";
 import logger from "../../middleware/logger.js";
 import { cybrilla_kyc_form_service } from "../../services/cybrilla/kyc_form.service.js";
-import { fintech_primitive_address_service } from "../../services/fintech-primitive/address.service.js";
+import { fintech_primitive_address_service, split_address_lines } from "../../services/fintech-primitive/address.service.js";
 import { fintech_primitive_email_address_service } from "../../services/fintech-primitive/email_address.service.js";
 import { fintech_primitive_investor_profile_service } from "../../services/fintech-primitive/investor_profile.service.js";
 import { fintech_primitive_phone_number_service } from "../../services/fintech-primitive/phone_number.service.js";
@@ -75,7 +75,7 @@ class InvestorProfileControllerClass {
 
                 // Register address/phone/email as FP objects
                 const address = await fintech_primitive_address_service.create_address(investor_profile.id, {
-                    line1: kyc_profile.address!,
+                    ...split_address_lines(kyc_profile.address!),
                     postal_code: kyc_profile.pincode!,
                     city: kyc_profile.city!,
                     country: "IN",

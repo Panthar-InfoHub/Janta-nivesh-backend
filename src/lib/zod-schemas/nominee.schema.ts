@@ -13,9 +13,9 @@ export const NOMINEE_RELATIONSHIP_VALUES = [
 // address/phone_number are literal inline values on FP's related_party (not object-id
 // references, unlike folio_defaults.communication_address/communication_mobile_number).
 const nominee_address_schema = z.object({
-    line1: z.string().min(1),
-    line2: z.string().optional(),
-    line3: z.string().optional(),
+    line1: z.string().trim().min(1).max(120, "Address line1 cannot exceed 120 characters"),
+    line2: z.string().trim().max(120, "Address line2 cannot exceed 120 characters").optional(),
+    line3: z.string().trim().max(120, "Address line3 cannot exceed 120 characters").optional(),
     city: z.string().optional(),
     state: z.string().optional(),
     postal_code: z.string().min(1),

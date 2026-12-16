@@ -5,7 +5,7 @@ import { kyc_profile_service } from "./kyc-profile.service.js";
 import { user_onboarding_service } from "./user.onboarding.service.js";
 import { cybrilla_pan_verification_service, evaluate_pre_verification } from "../cybrilla/pan_verification.service.js";
 import { fintech_primitive_investor_profile_service } from "../fintech-primitive/investor_profile.service.js";
-import { fintech_primitive_address_service } from "../fintech-primitive/address.service.js";
+import { fintech_primitive_address_service, split_address_lines } from "../fintech-primitive/address.service.js";
 import { fintech_primitive_phone_number_service } from "../fintech-primitive/phone_number.service.js";
 import { fintech_primitive_email_address_service } from "../fintech-primitive/email_address.service.js";
 import { map_pep_details_for_investor_profile } from "./onboarding-field-mapper.js";
@@ -67,7 +67,7 @@ class KycApprovalServiceClass {
 
             // Create FP Address, Phone, Email
             const address = await fintech_primitive_address_service.create_address(investor_profile_id, {
-                line1: kyc_profile.address!,
+                ...split_address_lines(kyc_profile.address!),
                 postal_code: kyc_profile.pincode!,
                 city: kyc_profile.city!,
                 country: "IN",
