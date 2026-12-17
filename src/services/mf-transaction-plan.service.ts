@@ -138,6 +138,7 @@ class MfTransactionPlanServiceClass {
                     purchased_price: true,
                     failed_at: true,
                     reason: true,
+                    fp_created_at: true,
                     createdAt: true,
                     updatedAt: true,
                     // raw_response is omitted!
@@ -162,7 +163,10 @@ class MfTransactionPlanServiceClass {
                         },
                     },
                 },
-                orderBy: { createdAt: "desc" },
+                orderBy: [
+                    { fp_created_at: { sort: "desc", nulls: "last" } },
+                    { createdAt: "desc" },
+                ],
                 skip: (page - 1) * limit,
                 take: limit,
             }),
@@ -293,6 +297,7 @@ class MfTransactionPlanServiceClass {
             where: { fp_id: plan.id },
             create: {
                 ...base_data,
+                ...(plan.created_at ? { createdAt: new Date(plan.created_at) } : {}),
                 generate_first_installment_now: explicit_first_installment ?? (plan_type === "PURCHASE" && systematic),
             },
             update: {
@@ -305,6 +310,106 @@ class MfTransactionPlanServiceClass {
             },
         });
     }
+
+    /**
+     * Enriches systematic purchase plans (mfpp_*) with settled units, purchased amount, and folio
+     * from their child installment orders (mfp_*) when `units` is null on the parent plan row.
+     */
+    enrich_purchase_plans_with_installments = async <T extends Record<string, any>>(
+        user_id: string,
+        plans: T[]
+    ): Promise<T[]> => {
+        if (plans.length === 0) return plans;
+
+        const needs_enrichment = plans.some(
+            (p) => p.units == null || p.allotted_units == null || !p.folio_number || p.purchased_amount == null
+        );
+        if (!needs_enrichment) return plans;
+
+        const plan_fp_ids = new Set(plans.map((p) => p.fp_id).filter(Boolean));
+        const schemes = Array.from(new Set(plans.map((p) => p.scheme).filter(Boolean)));
+        if (plan_fp_ids.size === 0 || schemes.length === 0) return plans;
+
+        const child_orders = await db.mfTransactionPlan.findMany({
+            where: {
+                user_id,
+                plan_type: "PURCHASE",
+                systematic: false,
+                scheme: { in: schemes },
+            },
+            select: {
+                state: true,
+                folio_number: true,
+                allotted_units: true,
+                purchased_amount: true,
+                raw_response: true,
+            },
+            orderBy: { createdAt: "desc" },
+        });
+
+        const agg_by_plan = new Map<string, {
+            total_units: number;
+            has_settled_units: boolean;
+            total_purchased_amount: number;
+            has_purchased_amount: boolean;
+            folio_number: string | null;
+        }>();
+
+        for (const child of child_orders) {
+            const raw = child.raw_response as Record<string, any> | null;
+            const parent_fp_id = raw?.plan || raw?.mf_purchase_plan;
+            if (typeof parent_fp_id !== "string" || !plan_fp_ids.has(parent_fp_id)) continue;
+
+            let agg = agg_by_plan.get(parent_fp_id);
+            if (!agg) {
+                agg = {
+                    total_units: 0,
+                    has_settled_units: false,
+                    total_purchased_amount: 0,
+                    has_purchased_amount: false,
+                    folio_number: null,
+                };
+                agg_by_plan.set(parent_fp_id, agg);
+            }
+
+            if (!agg.folio_number && child.folio_number) {
+                agg.folio_number = child.folio_number;
+            }
+
+            if (child.state === MfTransactionState.SUCCESSFUL) {
+                if (child.allotted_units != null) {
+                    agg.total_units += Number(child.allotted_units);
+                    agg.has_settled_units = true;
+                }
+                if (child.purchased_amount != null) {
+                    agg.total_purchased_amount += Number(child.purchased_amount);
+                    agg.has_purchased_amount = true;
+                }
+            }
+        }
+
+        return plans.map((plan) => {
+            if (plan.units != null) return plan;
+
+            const agg = agg_by_plan.get(plan.fp_id);
+            if (!agg) return plan;
+
+            const units_str = agg.has_settled_units
+                ? String(Number(agg.total_units.toFixed(4)))
+                : null;
+            const purchased_amount_str = agg.has_purchased_amount
+                ? String(Number(agg.total_purchased_amount.toFixed(2)))
+                : null;
+
+            return {
+                ...plan,
+                units: units_str,
+                allotted_units: plan.allotted_units ?? units_str,
+                purchased_amount: plan.purchased_amount ?? purchased_amount_str,
+                folio_number: plan.folio_number ?? agg.folio_number ?? null,
+            };
+        });
+    };
 
     /** Records that our own OTP gate was passed and consent was sent to FP - not the OTP value itself. */
     mark_consent_given = async (id: string) => {
