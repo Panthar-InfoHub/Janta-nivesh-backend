@@ -4,6 +4,7 @@ import AppError from "../middleware/error.middleware.js";
 import logger from "../middleware/logger.js";
 import { create_mf_purchase_plan_schema, verify_purchase_plan_confirmation_otp_schema, cancel_mf_purchase_plan_schema, type ResolvedMfPurchasePlanInput } from "../lib/zod-schemas/mf-purchase-plan.schema.js";
 import { fintech_primitive_mf_purchase_plan_service } from "../services/fintech-primitive/mf_purchase_plan.service.js";
+import { fintech_primitive_mandate_service } from "../services/fintech-primitive/mandate.service.js";
 import { mf_transaction_plan_service } from "../services/mf-transaction-plan.service.js";
 import { mf_threshold_validation_service } from "../services/mutual-funds/mf-threshold-validation.service.js";
 import { mf_product_service } from "../services/mutual-funds/mf-product.service.js";
@@ -39,16 +40,41 @@ class MfPurchasePlanControllerClass {
             }
 
             // Validate that the provided mandate_id exists and belongs to this user
-            const mandate = await mandate_service.get_user_mandate(user_id, input.mandate_id);
+            let mandate = await mandate_service.get_user_mandate(user_id, input.mandate_id);
             if (!mandate) {
                 throw new AppError("Mandate not found for this user", 404, "MANDATE_NOT_FOUND");
             }
 
-            // Enforce dedicated per-SIP mandate (no mandate reuse across active SIP plans)
+            if (mandate.status === "PENDING") {
+                const fp_mandate = await fintech_primitive_mandate_service.get_mandate(mandate.mandate_id);
+                mandate = await mandate_service.sync_from_fp(mandate.id, fp_mandate);
+            }
+
+            if (mandate.status !== "SUCCESS") {
+                throw new AppError(
+                    "Mandate is not approved yet. Complete authorization before creating a SIP.",
+                    400,
+                    "MANDATE_NOT_APPROVED"
+                );
+            }
+
+            if (mandate.end_date && new Date(mandate.end_date) < new Date()) {
+                throw new AppError("Approved mandate has expired. Please authorize a new mandate.", 400, "MANDATE_EXPIRED");
+            }
+
+            if (Number(mandate.amount) < input.amount) {
+                throw new AppError(
+                    `Approved mandate limit (₹${Number(mandate.amount)}) is less than required SIP installment amount (₹${input.amount}). Please authorize a new mandate.`,
+                    400,
+                    "MANDATE_LIMIT_EXCEEDED"
+                );
+            }
+
+            // Enforce dedicated per-investment mandate (no mandate reuse across active SIPs or lumpsums)
             const is_already_used = await mf_transaction_plan_service.is_mandate_already_used(mandate.mandate_id);
             if (is_already_used) {
                 throw new AppError(
-                    "This mandate is already linked to an existing SIP plan. Every SIP requires a newly created mandate.",
+                    "This mandate is already linked to an existing investment. Every investment requires a newly created mandate.",
                     400,
                     "MANDATE_ALREADY_USED"
                 );

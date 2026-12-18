@@ -35,11 +35,17 @@ class MandateControllerClass {
                 );
             }
 
-            logger.info("Creating mandate", { user_id, bank_account_id: primary_bank.fp_bank_account_old_id, mandate_limit: input.mandate_limit });
+            logger.info("Creating mandate", {
+                user_id,
+                bank_account_id: primary_bank.fp_bank_account_old_id,
+                mandate_limit: input.mandate_limit,
+                mandate_type: input.mandate_type,
+            });
 
             const created = await fintech_primitive_mandate_service.create_mandate({
                 bank_account_id: primary_bank.fp_bank_account_old_id,
                 mandate_limit: input.mandate_limit,
+                mandate_type: input.mandate_type,
                 valid_from: input.valid_from,
                 valid_to: input.valid_to,
             });
@@ -54,6 +60,7 @@ class MandateControllerClass {
                 amount: input.mandate_limit,
                 bank_account: primary_bank.bank_name,
                 fp_bank_account_id: String(primary_bank.fp_bank_account_old_id),
+                mandate_type: input.mandate_type,
                 start_date: input.valid_from ? new Date(input.valid_from) : null,
                 end_date: input.valid_to ? new Date(input.valid_to) : null,
             });
@@ -75,6 +82,7 @@ class MandateControllerClass {
                 data: {
                     id: mandate.id,
                     mandate_id: created.id,
+                    mandate_type: input.mandate_type,
                     token_url: authorized.token_url,
                     status: "PENDING", // final SUCCESS/FAILED only lands via the async authorization webhook
                 }
@@ -95,7 +103,13 @@ class MandateControllerClass {
                 ? raw_status
                 : undefined;
 
-            const mandates = await mandate_service.get_all(user_id, status);
+            const raw_type = (req.query.mandate_type as string)?.trim().toUpperCase();
+            const mandate_type = (raw_type === "UPI" || raw_type === "E_MANDATE")
+                ? raw_type
+                : undefined;
+
+            logger.debug(`Raw status => ${raw_status}, Raw type => ${raw_type}`);
+            const mandates = await mandate_service.get_all(user_id, status, mandate_type);
 
             res.status(200).json({
                 success: true,

@@ -34,3 +34,10 @@ export const verify_purchase_confirmation_otp_schema = z.object({
 });
 
 export type VerifyPurchaseConfirmationOtpInput = z.infer<typeof verify_purchase_confirmation_otp_schema>;
+
+export const verify_sif_purchase_confirmation_otp_schema = z.object({
+    otp: z.string().length(6),
+    mandate_id: z.string().min(1, "mandate_id is required"),
+});
+
+export type VerifySifPurchaseConfirmationOtpInput = z.infer<typeof verify_sif_purchase_confirmation_otp_schema>;

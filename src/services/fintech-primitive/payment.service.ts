@@ -66,6 +66,28 @@ class FintechPrimitivePaymentServiceClass {
         }
     }
 
+    /** POST /api/pg/payments/nach - creates an eNACH / UPI Autopay payment against an APPROVED mandate. */
+    create_nach_payment = async (input: { mandate_id: number; amc_order_ids: number[] }) => {
+        const payload = {
+            mandate_id: input.mandate_id,
+            amc_order_ids: input.amc_order_ids,
+        };
+
+        logger.debug("Creating FP NACH payment", { payload });
+
+        try {
+            const response = await axios.post(`${this.base_url}/api/pg/payments/nach`, payload, {
+                headers: await this.auth_headers({ "Content-Type": "application/json" }),
+            });
+
+            logger.debug("FP NACH payment create response ==> ", response.data);
+            return response.data;
+        } catch (error: any) {
+            logger.error("Error creating FP NACH payment ==> ", error?.response?.data || error.message);
+            throw new AppError("Failed to create eNACH payment", 502, "NACH_PAYMENT_CREATE_FAILED");
+        }
+    }
+
     /** GET /api/pg/payments/:id - fetches a particular payment by id. */
     fetch_payment = async (payment_id: string | number) => {
         logger.debug("Fetching FP payment", { payment_id });
