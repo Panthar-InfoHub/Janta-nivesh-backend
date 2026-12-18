@@ -3,7 +3,7 @@
 export const FIRE_CONSTANTS = {
     // Client rule (27 Nov 2026): one flat annual return for the whole portfolio, every asset type, every age.
     // Applies to MF, stocks, FD, gold, cash, NPS, PPF/EPF and the invested surplus alike.
-    portfolio_return: 0.09,
+    portfolio_return: 0.12,
 
     // Share of a POSITIVE yearly surplus (income − expenses − EMI) added to the portfolio while age < surplus_stop_age.
     // The rest is assumed spent. Negative surplus adds nothing and deducts nothing.
