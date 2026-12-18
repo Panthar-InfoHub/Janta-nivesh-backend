@@ -134,11 +134,12 @@ class UserOnboardingServiceClass {
         }
 
         // If corrupted: current_stage is COMPLETED but is_fire_done is false, OR current_stage
-        // is stuck at EMAIL_VERIFICATION even though email_status is already VERIFIED, repair it.
+        // is stuck at EMAIL_VERIFICATION/KYC_VERIFICATION even though that stage is already VERIFIED, repair it.
         if (
             !update_data.current_stage &&
             ((!is_fire_done && onboarding.current_stage === "COMPLETED") ||
-                (onboarding.current_stage === "EMAIL_VERIFICATION" && onboarding.email_status === "VERIFIED"))
+                (onboarding.current_stage === "EMAIL_VERIFICATION" && onboarding.email_status === "VERIFIED") ||
+                (onboarding.current_stage === "KYC_VERIFICATION" && onboarding.kyc_status === "VERIFIED"))
         ) {
             const actual_stage = this.determine_pending_stage(onboarding);
             logger.warn("Correcting stale current_stage in onboarding", {
