@@ -4,6 +4,7 @@ import logger from "../../middleware/logger.js";
 import { pan_verification_schema } from "../../lib/zod-schemas/kyc-onboarding.schema.js";
 import { cybrilla_pan_verification_service, evaluate_pre_verification } from "../../services/cybrilla/pan_verification.service.js";
 import { kyc_profile_service } from "../../services/kyc/kyc-profile.service.js";
+import { kyc_approval_service } from "../../services/kyc/kyc-approval.service.js";
 import { user_onboarding_service } from "../../services/kyc/user.onboarding.service.js";
 import { user_bank_details_service } from "../../services/user-bank-details.service.js";
 import { sync_investment_account } from "../../services/kyc/investment-account-sync.service.js";
@@ -267,6 +268,13 @@ class PanVerificationControllerClass {
                         kyc_status: "VERIFIED",
                         ...(onboarding_before.current_stage === "PAN_VERIFICATION" ? { current_stage: "EMAIL_VERIFICATION" } : {}),
                     });
+
+                    if (
+                        onboarding_before.current_stage === "KYC_VERIFICATION" ||
+                        kyc_profile.kyc_poll_status === "PENDING"
+                    ) {
+                        await kyc_approval_service.complete_kyc_approval(user_id);
+                    }
                     break;
                 }
             }

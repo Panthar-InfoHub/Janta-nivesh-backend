@@ -246,13 +246,51 @@ class KycApprovalServiceClass {
                 case "READINESS_FAILED": {
                     const { code } = evaluation;
 
-                    // Keep under-process checks passive (no > 15 min throttle re-creation)
-                    if (code === "kyc_underprocess") {
-                        logger.info("KRA KYC is still under process", { user_id });
+                    // Transient KRA / upstream states: poll passively within RECHECK_THROTTLE_MS,
+                    // then create a fresh pre-verification so Cybrilla re-queries KRA instead of
+                    // returning a stale completed snapshot forever.
+                    if (code === "kyc_underprocess" || code === "upstream_error") {
+                        const last_submitted = kyc_profile.kyc_poll_submitted_at?.getTime() || 0;
+                        const time_since_last_check = Date.now() - last_submitted;
+
+                        if (time_since_last_check > RECHECK_THROTTLE_MS) {
+                            logger.info("Throttle elapsed, creating fresh pre-verification to re-query KRA", {
+                                user_id,
+                                code,
+                                time_since_last_check,
+                            });
+
+                            const new_pre_verification = await cybrilla_pan_verification_service.create_pre_verification({
+                                pan: kyc_profile.pan,
+                                name: kyc_profile.full_name,
+                                date_of_birth: kyc_profile.dob,
+                            });
+
+                            if (new_pre_verification?.id) {
+                                await kyc_profile_service.upsert(user_id, {
+                                    kyc_poll_pre_verification_id: new_pre_verification.id,
+                                    kyc_poll_status: "PENDING",
+                                    kyc_poll_submitted_at: new Date(),
+                                    kyc_poll_response: new_pre_verification,
+                                });
+                            }
+
+                            return {
+                                status: "PENDING",
+                                pre_verification_id: new_pre_verification?.id,
+                                code,
+                            };
+                        }
+
+                        logger.info("KRA KYC is still under process (within throttle window)", {
+                            user_id,
+                            code,
+                            time_since_last_check,
+                        });
                         await kyc_profile_service.upsert(user_id, {
                             kyc_poll_response: pre_verification,
                         });
-                        return { status: "PENDING", code: "kyc_underprocess" };
+                        return { status: "PENDING", code };
                     }
 
                     // Terminal failures (kyc_rejected, kyc_deactivated)
