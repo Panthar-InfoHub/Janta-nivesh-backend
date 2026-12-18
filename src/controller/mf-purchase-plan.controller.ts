@@ -122,13 +122,17 @@ class MfPurchasePlanControllerClass {
             const raw_state = (req.query.state as string)?.trim().toUpperCase();
             const state = raw_state as any;
 
-            const purchase_plans = await mf_transaction_plan_service.get_all(
+            const raw_plans = await mf_transaction_plan_service.get_all(
                 user_id,
                 "PURCHASE",
                 true,
                 state,
                 true,
                 SIF_ISINS
+            );
+            const purchase_plans = await mf_transaction_plan_service.enrich_purchase_plans_with_installments(
+                user_id,
+                raw_plans
             );
 
             res.status(200).json({
