@@ -9,6 +9,7 @@ model Bundle {
   bundle_name          String
   bundle_description   String
   is_published         Boolean          @default(false)
+  is_velvet            Boolean          @default(false)
   equity_percentage    Float?           @default(0)
   commodity_percentage Float?           @default(0)
   debt_percentage      Float?           @default(0)

@@ -38,6 +38,7 @@ class BundleServiceClass {
             hybrid_percentage,
             bundle_description,
             is_published,
+            is_velvet,
             equity_percentage,
             commodity_percentage,
             debt_percentage,
@@ -49,6 +50,7 @@ class BundleServiceClass {
                 bundle_name,
                 bundle_description,
                 is_published: is_published ?? false,
+                is_velvet: is_velvet ?? false,
                 equity_percentage,
                 commodity_percentage,
                 hybrid_percentage,
@@ -97,13 +99,18 @@ class BundleServiceClass {
         page = 1,
         limit = 20,
         published_only = true,
+        is_velvet,
     }: {
         page?: number;
         limit?: number;
         published_only?: boolean;
+        is_velvet?: boolean;
     }) {
         const skip = (page - 1) * limit;
-        const where: Prisma.BundleWhereInput = published_only ? { is_published: true } : {};
+        const where: Prisma.BundleWhereInput = {
+            ...(published_only ? { is_published: true } : {}),
+            ...(is_velvet !== undefined ? { is_velvet } : {}),
+        };
 
         const [bundles, total] = await Promise.all([
             db.bundle.findMany({
@@ -236,6 +243,7 @@ class BundleServiceClass {
                 ...(data.bundle_name !== undefined ? { bundle_name: data.bundle_name } : {}),
                 ...(data.bundle_description !== undefined ? { bundle_description: data.bundle_description } : {}),
                 ...(data.is_published !== undefined ? { is_published: data.is_published } : {}),
+                ...(data.is_velvet !== undefined ? { is_velvet: data.is_velvet } : {}),
                 ...(data.equity_percentage !== undefined ? { equity_percentage: data.equity_percentage } : {}),
                 ...(data.commodity_percentage !== undefined ? { commodity_percentage: data.commodity_percentage } : {}),
                 ...(data.hybrid_percentage !== undefined ? { hybrid_percentage: data.hybrid_percentage } : {}),
