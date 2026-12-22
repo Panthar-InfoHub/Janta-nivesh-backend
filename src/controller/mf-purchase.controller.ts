@@ -11,6 +11,7 @@ import { plan_confirmation_otp_service } from "../services/plan-confirmation-otp
 import { user_bank_details_service } from "../services/user-bank-details.service.js";
 import { user_service } from "../services/user.service.js";
 import { isIPv4 } from "net";
+import { SIF_ISIN_SET } from "../lib/constants/sif.js";
 import { notification_producer_service } from "../services/notification.producer.service.js";
 import { notification_type } from "../lib/types.js";
 
@@ -44,6 +45,14 @@ class MfPurchaseControllerClass {
             const product = await mf_product_service.get_by_id(input.mf_product_id);
             if (!product) {
                 throw new AppError("Fund not found in the catalogue", 404, "MF_PRODUCT_NOT_FOUND");
+            }
+
+            if (SIF_ISIN_SET.has(product.isin)) {
+                throw new AppError(
+                    "SIF funds must be purchased via /api/v2/mf/sif-purchase",
+                    400,
+                    "SIF_USE_DEDICATED_ENDPOINT"
+                );
             }
 
             const { mf_product_id, ...rest } = input;

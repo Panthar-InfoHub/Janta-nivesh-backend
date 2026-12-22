@@ -59,8 +59,12 @@ class BundleControllerClass {
             const show_all = Boolean(admin_token) && req.query.all === "true" && is_admin;
             const published_only = !show_all;
 
-            logger.info(`Fetching bundles - Page: ${page}, Limit: ${limit}, PublishedOnly: ${published_only}`);
-            const result = await bundle_service.get_bundles({ page, limit, published_only });
+            const has_is_velvet_param = req.query.is_velvet !== undefined;
+            const parsed_is_velvet = req.query.is_velvet === "true" || req.query.is_velvet === "1";
+            const is_velvet = (show_all && !has_is_velvet_param) ? undefined : parsed_is_velvet;
+
+            logger.info(`Fetching bundles - Page: ${page}, Limit: ${limit}, PublishedOnly: ${published_only}, IsVelvet: ${is_velvet}`);
+            const result = await bundle_service.get_bundles({ page, limit, published_only, is_velvet });
 
             res.status(200).json({
                 success: true,
@@ -189,6 +193,7 @@ class BundleControllerClass {
                     bundle_name: bundle_result.bundle_name,
                     bundle_description: bundle_result.bundle_description,
                     is_published: bundle_result.is_published,
+                    is_velvet: bundle_result.is_velvet,
                     equity_percentage: bundle_result.equity_percentage,
                     commodity_percentage: bundle_result.commodity_percentage,
                     debt_percentage: bundle_result.debt_percentage,

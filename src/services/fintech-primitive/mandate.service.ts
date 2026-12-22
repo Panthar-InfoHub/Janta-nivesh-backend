@@ -5,8 +5,7 @@ import AppError from "../../middleware/error.middleware.js";
 import { provider_token_service } from "../tokens/provider-token.service.js";
 
 // Thin Fintech Primitives client - no DB writes here, controller orchestrates persistence.
-// mandate_type/provider_name are hardcoded ("UPI"/"CYBRILLAPOA") - this app doesn't support
-// E_MANDATE or any gateway other than ondc.
+// provider_name is hardcoded ("CYBRILLAPOA") for the ondc gateway; mandate_type supports "UPI" and "E_MANDATE".
 class FintechPrimitiveMandateServiceClass {
 
     private base_url: string;
@@ -25,9 +24,15 @@ class FintechPrimitiveMandateServiceClass {
     }
 
     /** POST /api/pg/mandates - creates the mandate, returns { id }. */
-    create_mandate = async (input: { bank_account_id: number; mandate_limit: number; valid_from?: string; valid_to?: string; }) => {
+    create_mandate = async (input: {
+        bank_account_id: number;
+        mandate_limit: number;
+        mandate_type?: "UPI" | "E_MANDATE";
+        valid_from?: string;
+        valid_to?: string;
+    }) => {
         const payload = {
-            mandate_type: "UPI",
+            mandate_type: input.mandate_type ?? "UPI",
             bank_account_id: input.bank_account_id,
             mandate_limit: input.mandate_limit,
             provider_name: "CYBRILLAPOA",

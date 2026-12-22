@@ -5,11 +5,16 @@ import AppError from "../middleware/error.middleware.js";
 
 class MandateServiceClass {
 
-    get_all = async (user_id: string, status?: "PENDING" | "SUCCESS" | "FAILED") => {
+    get_all = async (
+        user_id: string,
+        status?: "PENDING" | "SUCCESS" | "FAILED",
+        mandate_type?: "UPI" | "E_MANDATE",
+    ) => {
         return await db.mandate.findMany({
             where: {
                 user_id,
                 ...(status ? { status } : {}),
+                ...(mandate_type ? { mandate_type } : {}),
             },
             orderBy: { createdAt: "desc" },
         });
@@ -59,16 +64,18 @@ class MandateServiceClass {
         amount: number;
         bank_account: string;
         fp_bank_account_id: string;
+        mandate_type?: "UPI" | "E_MANDATE";
         fp_payment_id?: string | null;
         start_date?: Date | null;
         end_date?: Date | null;
     }) => {
-        logger.debug("Persisting mandate", { user_id, mandate_id: data.mandate_id });
+        logger.debug("Persisting mandate", { user_id, mandate_id: data.mandate_id, mandate_type: data.mandate_type ?? "UPI" });
 
         return await db.mandate.create({
             data: {
                 user_id,
                 mandate_id: data.mandate_id,
+                mandate_type: data.mandate_type ?? "UPI",
                 amount: data.amount,
                 bank_account: data.bank_account,
                 fp_bank_account_id: data.fp_bank_account_id,

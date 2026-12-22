@@ -2,6 +2,7 @@ import { Router } from "express";
 import { mf_catalogue_controller } from "../controller/mf-catalogue.controller.js";
 import { mf_purchase_plan_router } from "./mf-purchase-plan.router.js";
 import { mf_purchase_router } from "./mf-purchase.router.js";
+import { sif_purchase_router } from "./sif-purchase.router.js";
 import { mf_redemption_plan_router } from "./mf-redemption-plan.router.js";
 import { mf_redemption_router } from "./mf-redemption.router.js";
 import { mf_switch_plan_router } from "./mf-switch-plan.router.js";
@@ -12,6 +13,7 @@ export const mf_router = Router();
 
 mf_router.use("/cart", mf_cart_router);
 mf_router.use("/purchase", mf_purchase_router);
+mf_router.use("/sif-purchase", sif_purchase_router);
 mf_router.use("/purchase-plan", mf_purchase_plan_router);
 mf_router.use("/redemption-plan", mf_redemption_plan_router);
 mf_router.use("/switch-plan", mf_switch_plan_router);
